@@ -622,7 +622,9 @@ const game = createGame(canvas, {
     hudSpd.textContent = String(data.speed);
     hudAlt.textContent = `${data.altitude}m`;
     hudAltWrap.classList.toggle('is-low-alt', data.mode === 'playing' && data.altitude <= 5);
-    breezeFill.style.transform = `scaleX(${Math.max(0.03, data.breeze).toFixed(3)})`;
+    const breezeRatio = Math.max(0, Math.min(1, data.breeze));
+    const breezeClipRight = ((1 - breezeRatio) * 100).toFixed(2);
+    breezeFill.style.clipPath = `inset(0 ${breezeClipRight}% 0 0 round 999px)`;
 
     const rollReady = typeof data.barrelRollReady === 'number' ? data.barrelRollReady : 1;
     const isRolling = Boolean(data.isBarrelRolling);

@@ -1591,9 +1591,8 @@ body {
     var(--cyan) 8px,
     var(--cyan) 16px
   );
-  transform-origin: left center;
-  transform: scaleX(1);
-  transition: transform 0.08s linear;
+  clip-path: inset(0 0% 0 0 round 999px);
+  transition: clip-path 0.08s linear;
 }
 
 .roll-pill {
