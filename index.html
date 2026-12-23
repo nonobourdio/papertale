@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Papertale — Stylized Comic Paper Plane World</title>
+    <meta
+      name="description"
+      content="Glide a cel-shaded origami paper plane across four vibrant comic-pop biomes with halftone shaders, dynamic world events, and chromatic wind trails."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Crect width='64' height='64' rx='16' fill='%231f63f2'/%3E%3Cpath d='M53 14L10 31.5L26 37.5L53 14Z' fill='%23fffdf6' stroke='%231b1540' stroke-width='2.6' stroke-linejoin='round'/%3E%3Cpath d='M53 14L26 37.5L31 50L53 14Z' fill='%2362e3ff' stroke='%231b1540' stroke-width='2.6' stroke-linejoin='round'/%3E%3Cpath d='M53 14L31 50L39.5 40.5L53 14Z' fill='%23ff4fa6' stroke='%231b1540' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <main id="app" aria-label="Papertale stylized paper plane game">
+      <canvas id="game-canvas" aria-label="3D cel-shaded paper plane canvas"></canvas>
+
+      <!-- Subtle floating drag joystick ring (visible only while dragging canvas) -->
+      <div id="drag-indicator" class="drag-indicator" aria-hidden="true">
+        <div id="drag-knob" class="drag-knob"></div>
+      </div>
+
+      <!-- Skewed mesq.me comic halftone transition wipe -->
+      <div id="comic-wipe" class="comic-wipe" aria-hidden="true">
+        <div class="comic-wipe-slab">
+          <span id="comic-wipe-text" class="comic-wipe-text">TAKING FLIGHT</span>
+        </div>
+      </div>
+
+      <!-- ================================================================
+           MESQ-INSPIRED TITLE GATE OVERLAY (Live 3D comic valley behind)
+           ================================================================ -->
+      <section id="title-overlay" class="title-overlay" aria-label="Welcome to Papertale">
+        <div class="title-halftone-backdrop" aria-hidden="true"></div>
+
+        <div class="title-center">
+          <div class="title-kicker-row">
+            <span class="kicker-tag">PAPERTALE // 3D</span>
+          </div>
+
+          <h1 class="sr-only">Papertale — Stylized Comic Paper Plane World</h1>
+
+          <!-- Iconic circular Start Dial with perched mascot, cyan "hi!" sticker & chromatic rings -->
+          <div class="start-dial-wrap">
+            <!-- Perched blushing origami mascot peeking over top rim -->
+            <div class="dial-mascot" aria-hidden="true">
+              <svg viewBox="0 0 64 64" width="60" height="60" fill="none">
+                <circle cx="32" cy="34" r="21" fill="#fffdf6" stroke="#1b1540" stroke-width="3.6" />
+                <!-- Blinking ink eyes & rosy cheeks -->
+                <rect x="23" y="25" width="4.8" height="10" rx="2.4" fill="#1b1540" />
+                <rect x="36.2" y="25" width="4.8" height="10" rx="2.4" fill="#1b1540" />
+                <circle cx="20" cy="36" r="3.4" fill="#ff4fa6" fill-opacity="0.65" />
+                <circle cx="44" cy="36" r="3.4" fill="#ff4fa6" fill-opacity="0.65" />
+                <path d="M29 36.5C30.4 38.4 33.6 38.4 35 36.5" stroke="#1b1540" stroke-width="2.4" stroke-linecap="round" />
+              </svg>
+            </div>
+
+            <!-- Tilted cyan "hi!" sticker peeking off upper-left -->
+            <div class="hi-sticker" aria-hidden="true">hi!</div>
+
+            <!-- Main interactive circular paper Start Dial -->
+            <button id="start-btn" class="start-dial" type="button" aria-label="Start flying Papertale">
+              <span class="dial-ring dial-ring-cyan" aria-hidden="true"></span>
+              <span class="dial-ring dial-ring-pink" aria-hidden="true"></span>
+              <span class="dial-face">
+                <span class="dial-halftone" aria-hidden="true"></span>
+                <svg class="dial-plane-icon" viewBox="0 0 44 44" width="38" height="38" fill="none" aria-hidden="true">
+                  <path d="M39 7L5 21L18.5 26L39 7Z" fill="#1b1540" />
+                  <path d="M39 7L18.5 26L22 37L39 7Z" fill="#62e3ff" stroke="#1b1540" stroke-width="2.2" stroke-linejoin="round" />
+                  <path d="M39 7L27.5 29L35 32.5L39 7Z" fill="#ff4fa6" stroke="#1b1540" stroke-width="1.8" stroke-linejoin="round" />
+                </svg>
+                <span class="dial-label">START</span>
+              </span>
+            </button>
+
+            <!-- Tucked dark circular audio indicator badge at bottom-right -->
+            <button
+              id="title-sound-badge"
+              class="dial-sound-badge"
+              type="button"
+              title="Toggle sound"
+              aria-label="Toggle sound before starting"
+            >
+              <svg id="title-sound-on" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+                <path d="M3.5 8H6.8L11 4.5V15.5L6.8 12H3.5V8Z" fill="#fffdf6" />
+                <path d="M13.8 7.3C14.8 8.1 15.3 9 15.3 10C15.3 11 14.8 11.9 13.8 12.7" stroke="#62e3ff" stroke-width="1.8" stroke-linecap="round" />
+                <path d="M15.8 5.2C17.2 6.5 18 8.2 18 10C18 11.8 17.2 13.5 15.8 14.8" stroke="#ff4fa6" stroke-width="1.8" stroke-linecap="round" />
+              </svg>
+              <svg id="title-sound-off" class="hidden" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+                <path d="M3.5 8H6.8L11 4.5V15.5L6.8 12H3.5V8Z" fill="#fffdf6" />
+                <path d="M14 7.5L18 12.5M18 7.5L14 12.5" stroke="#ff4fa6" stroke-width="2" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- Secondary mesq.me tilted mono gate pills -->
+          <div class="gate-pills">
+            <button id="start-muted-btn" class="gate-pill" type="button">
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true">
+                <path d="M3.5 8H6.8L11 4.5V15.5L6.8 12H3.5V8Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+                <path d="M14 7.5L18 12.5M18 7.5L14 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              </svg>
+              <span>ENTER WITHOUT SOUND</span>
+            </button>
+
+            <p class="gate-keys-note">
+              WASD / ARROWS &middot; DRAG TO GLIDE &middot; SPACE BOOST &middot; E EVENT
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TOP COMIC HUD BAR
+           ================================================================ -->
+      <header class="hud-top" aria-label="Flight HUD">
+        <div class="hud-left">
+          <div class="hud-left-row">
+            <!-- Circular Mesq Menu / Pause Toggle -->
+            <button
+              id="menu-btn"
+              class="menu-circle hidden"
+              type="button"
+              title="Biomes, events & settings (Esc)"
+              aria-label="Open menu and settings"
+            >
+              <svg id="menu-icon-bars" viewBox="0 0 22 22" width="20" height="20" fill="none" aria-hidden="true">
+                <path d="M4 6.5H18M4 11H18M4 15.5H18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+              </svg>
+              <svg id="menu-icon-close" class="hidden" viewBox="0 0 22 22" width="20" height="20" fill="none" aria-hidden="true">
+                <path d="M5.5 5.5L16.5 16.5M16.5 5.5L5.5 16.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+              </svg>
+            </button>
+
+            <!-- Comic Chime Score Pill -->
+            <div id="hud-score" class="score-pill hidden" aria-live="polite">
+              <span class="score-badge-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" width="15" height="15" fill="none">
+                  <circle cx="10" cy="10" r="6.4" stroke="#1b1540" stroke-width="2.4" fill="#ffd23a" />
+                  <circle cx="10" cy="10" r="2.6" fill="#fffdf6" />
+                </svg>
+              </span>
+              <span id="chime-count" class="chime-count">0</span>
+              <span id="streak-badge" class="streak-tag hidden">
+                <span id="streak-text">&times;2</span>
+                <span class="streak-bar"><span id="streak-fill"></span></span>
+              </span>
+            </div>
+          </div>
+
+          <!-- Tilted Active Biome Tag (clicks open biome menu) -->
+          <button id="biome-pill" class="biome-tag hidden" type="button" title="Jump to another biome">
+            <span id="biome-code" class="biome-code">01</span>
+            <span id="biome-name">COBALT MEADOW</span>
+          </button>
+        </div>
+
+        <nav class="hud-right" aria-label="Events and sound">
+          <!-- Interactive World Event Pill -->
+          <button
+            id="event-btn"
+            class="event-pill hidden"
+            type="button"
+            title="Trigger next world event (E)"
+          >
+            <span id="event-pill-code" class="event-pill-dot">EV</span>
+            <span id="event-pill-label">EVENT (E)</span>
+            <span id="event-pill-bar" class="event-pill-bar"><span id="event-pill-fill"></span></span>
+          </button>
+
+          <!-- Iconic mesq.me tilted Sound Circle -->
+          <button
+            id="sound-btn"
+            class="sound-circle"
+            type="button"
+            title="Toggle soundscape (M)"
+            aria-label="Toggle sound"
+            aria-pressed="false"
+          >
+            <svg id="sound-icon-on" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+              <path d="M3.5 8H6.8L11 4.5V15.5L6.8 12H3.5V8Z" fill="currentColor" />
+              <path d="M13.8 7.3C14.8 8.1 15.3 9 15.3 10C15.3 11 14.8 11.9 13.8 12.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              <path d="M15.8 5.2C17.2 6.5 18 8.2 18 10C18 11.8 17.2 13.5 15.8 14.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            <svg id="sound-icon-off" class="hidden" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+              <path d="M3.5 8H6.8L11 4.5V15.5L6.8 12H3.5V8Z" fill="currentColor" />
+              <path d="M14 7.5L18 12.5M18 7.5L14 12.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+        </nav>
+      </header>
+
+      <!-- ================================================================
+           MESQ-STYLE COMIC SPEECH BUBBLE (Biome, Event & Flight Callouts)
+           ================================================================ -->
+      <aside id="speech-toast" class="speech-toast hidden" aria-live="polite">
+        <div class="speech-mascot" aria-hidden="true">
+          <svg viewBox="0 0 56 56" width="46" height="46" fill="none">
+            <circle cx="28" cy="28" r="20" fill="#fffdf6" stroke="#1b1540" stroke-width="3.4" />
+            <rect x="20" y="21" width="4.4" height="9" rx="2.2" fill="#1b1540" />
+            <rect x="31.6" y="21" width="4.4" height="9" rx="2.2" fill="#1b1540" />
+            <circle cx="17.5" cy="31" r="3" fill="#ff4fa6" fill-opacity="0.7" />
+            <circle cx="38.5" cy="31" r="3" fill="#ff4fa6" fill-opacity="0.7" />
+          </svg>
+        </div>
+
+        <div class="speech-bubble">
+          <span class="speech-halftone" aria-hidden="true"></span>
+          <span id="speech-speaker" class="speech-speaker">PILOT</span>
+          <p id="speech-text" class="speech-text">Welcome to Cobalt Meadow!</p>
+        </div>
+      </aside>
+
+      <!-- ================================================================
+           BOTTOM COMIC BREEZE METER & FLIGHT TELEMETRY
+           ================================================================ -->
+      <footer id="hud-bottom" class="hud-bottom hidden" aria-label="Breeze meter and speed">
+        <div class="telemetry-pill">
+          <span class="tele-stat"><span class="tele-lbl">SPD</span> <strong id="hud-spd">27</strong></span>
+          <div class="breeze-track" title="Breeze boost energy (Hold Space or Shift)">
+            <div id="breeze-fill" class="breeze-fill"></div>
+          </div>
+          <span class="tele-stat"><span class="tele-lbl">ALT</span> <strong id="hud-alt">28m</strong></span>
+        </div>
+      </footer>
+
+      <!-- Touch Breeze Boost Button (coarse pointers) -->
+      <button id="touch-boost-btn" class="touch-boost-btn hidden" type="button" aria-label="Hold for breeze boost">
+        BOOST
+      </button>
+
+      <!-- ================================================================
+           MESQ.ME SLIDE-OUT PILL NAVIGATION & COMIC SETTINGS SHEET
+           ================================================================ -->
+      <section id="pause-overlay" class="pause-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pause-heading">
+        <div class="pause-layout">
+          <!-- Left: Authentic mesq.me Numbered Pill Navigation Stack -->
+          <div class="mesq-nav-column">
+            <span class="nav-section-lbl">WARP TO BIOME</span>
+            <div class="mesq-pill-stack">
+              <button type="button" class="mesq-pill" data-biome="cobalt">
+                <span class="mesq-num">01</span>
+                <span>Cobalt Meadow</span>
+              </button>
+              <button type="button" class="mesq-pill" data-biome="sakura">
+                <span class="mesq-num">02</span>
+                <span>Sakura Canyon</span>
+              </button>
+              <button type="button" class="mesq-pill" data-biome="mint">
+                <span class="mesq-num">03</span>
+                <span>Mint Archipelago</span>
+              </button>
+              <button type="button" class="mesq-pill" data-biome="starlight">
+                <span class="mesq-num">04</span>
+                <span>Starlight Indigo</span>
+              </button>
+            </div>
+
+            <span class="nav-section-lbl">TRIGGER WORLD EVENT</span>
+            <div class="event-quick-grid">
+              <button type="button" class="event-chip" data-event="starfall">
+                <span class="chip-code">01</span> Starfall
+              </button>
+              <button type="button" class="event-chip" data-event="lanterns">
+                <span class="chip-code">02</span> Lanterns
+              </button>
+              <button type="button" class="event-chip" data-event="windrush">
+                <span class="chip-code">03</span> Wind Rush
+              </button>
+              <button type="button" class="event-chip" data-event="bubbles">
+                <span class="chip-code">04</span> Bubbles
+              </button>
+            </div>
+          </div>
+
+          <!-- Right: Comic-Framed Flight Stats & Shader Controls Card -->
+          <div class="pause-card">
+            <span class="card-halftone" aria-hidden="true"></span>
+            <div class="pause-header">
+              <h2 id="pause-heading">Flight Deck</h2>
+              <span id="pause-biome-badge" class="kicker-tag">01 COBALT</span>
+            </div>
+
+            <div class="flight-stats">
+              <div class="stat-box">
+                <span class="stat-label">CHIMES</span>
+                <strong id="stat-chimes" class="stat-value">0</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">BEST</span>
+                <strong id="stat-best" class="stat-value">0</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">GLIDED</span>
+                <strong id="stat-distance" class="stat-value">0.0km</strong>
+              </div>
+            </div>
+
+            <div class="settings-list">
+              <label class="setting-row" for="toggle-comic">
+                <span>Ink Outlines &amp; Print Grain</span>
+                <input id="toggle-comic" type="checkbox" class="comic-switch" checked />
+              </label>
+
+              <label class="setting-row" for="toggle-halftone">
+                <span>Halftone Dot Shading</span>
+                <input id="toggle-halftone" type="checkbox" class="comic-switch" checked />
+              </label>
+
+              <label class="setting-row" for="toggle-invert">
+                <span>Invert Pitch (Flight Stick)</span>
+                <input id="toggle-invert" type="checkbox" class="comic-switch" />
+              </label>
+
+              <label class="setting-row" for="toggle-mouse">
+                <span>Cursor Follow Steering</span>
+                <input id="toggle-mouse" type="checkbox" class="comic-switch" />
+              </label>
+
+              <label class="setting-row" for="toggle-quality">
+                <span>Crisp Retina Resolution</span>
+                <input id="toggle-quality" type="checkbox" class="comic-switch" checked />
+              </label>
+            </div>
+
+            <div class="pause-actions">
+              <button id="resume-btn" class="comic-primary-btn" type="button">CONTINUE GLIDING</button>
+              <button id="restart-btn" class="comic-ghost-btn" type="button">RETURN TO TITLE</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

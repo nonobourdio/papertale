@@ -1,0 +1,573 @@
+import * as THREE from 'three';
+import { createCelMaterial } from './shaders/celMaterial.js';
+import {
+  CHUNK_SIZE,
+  WATER_LEVEL,
+  getRiverCenterX,
+  getTerrainHeight,
+  hash2D,
+} from './terrainMath.js';
+
+const GRID_RADIUS = 1;
+const MAX_RINGS = 48;
+const MAX_THERMALS = 16;
+const MAX_PARTICLES = 260;
+const AMBIENT_MOTES = 54;
+
+const THERMAL_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const THERMAL_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform vec3 uColorA;
+  uniform vec3 uColorB;
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+
+  void main() {
+    // Crisp comic spiraling upward wind ribbons (cyan + warm paper white!)
+    float spiral1 = sin(vUv.x * 18.8495 + vUv.y * 13.0 - uTime * 3.6);
+    float spiral2 = sin(vUv.x * 12.5663 - vUv.y * 9.0 - uTime * 2.4);
+    float bandA = smoothstep(0.45, 0.85, spiral1);
+    float bandB = smoothstep(0.55, 0.9, spiral2);
+
+    float vFade = smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.65, vUv.y);
+    float horizDist = length(vWorldPos.xz - cameraPosition.xz);
+    float distFade = 1.0 - smoothstep(90.0, 188.0, horizDist);
+    vec3 col = mix(uColorA, uColorB, bandB);
+    float alpha = (0.04 + bandA * 0.22 + bandB * 0.14) * vFade * distFade;
+    if (alpha < 0.008) discard;
+
+    gl_FragColor = vec4(col, alpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+const RING_HALO_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vWorldPos;
+  void main() {
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const RING_HALO_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uColor;
+  varying vec3 vWorldPos;
+  void main() {
+    float horizDist = length(vWorldPos.xz - cameraPosition.xz);
+    float distFade = 1.0 - smoothstep(90.0, 188.0, horizDist);
+    float alpha = 0.28 * distFade;
+    if (alpha < 0.008) discard;
+    gl_FragColor = vec4(uColor, alpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+const _mat = new THREE.Matrix4();
+const _pos = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+const _scale = new THREE.Vector3();
+const _euler = new THREE.Euler();
+
+const CONFETTI_COLORS = [
+  new THREE.Color('#ffd23a'),
+  new THREE.Color('#62e3ff'),
+  new THREE.Color('#ff4fa6'),
+  new THREE.Color('#fffdf6'),
+];
+
+const PETAL_COLORS = [
+  new THREE.Color('#fffdf6'),
+  new THREE.Color('#ff85b3'),
+  new THREE.Color('#ffd23a'),
+  new THREE.Color('#62e3ff'),
+];
+
+const WATER_SPRAY_COLOR = new THREE.Color('#eefcff');
+const MOTE_COLOR = new THREE.Color('#fff7cc');
+
+/**
+ * Manages cel-shaded golden wind rings, comic cyan/cream thermal updrafts,
+ * and a high-capacity pooled InstancedMesh particle system shared with world events.
+ */
+export function createCollectiblesSystem(scene, sharedUniforms) {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  // 1. Pop-Yellow Cel-Shaded Wind Rings + Electric Cyan/Cream Inner Halos
+  const outerRingGeo = new THREE.TorusGeometry(4.2, 0.22, 7, 22);
+  const outerRingMat = createCelMaterial(sharedUniforms, {
+    color: '#ffd23a',
+    emissive: '#ffb81c',
+    emissiveIntensity: 0.36,
+    rimStrength: 0.65,
+    specularStrength: 0.45,
+    halftoneScale: 5.0,
+    halftoneAmount: 0.32,
+  });
+
+  const innerHaloGeo = new THREE.RingGeometry(3.45, 3.98, 22);
+  const innerHaloMat = new THREE.ShaderMaterial({
+    vertexShader: RING_HALO_VERTEX_SHADER,
+    fragmentShader: RING_HALO_FRAGMENT_SHADER,
+    uniforms: {
+      uColor: { value: new THREE.Color('#62e3ff') },
+    },
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  const outerRingsMesh = new THREE.InstancedMesh(outerRingGeo, outerRingMat, MAX_RINGS);
+  const innerHalosMesh = new THREE.InstancedMesh(innerHaloGeo, innerHaloMat, MAX_RINGS);
+  outerRingsMesh.frustumCulled = false;
+  innerHalosMesh.frustumCulled = false;
+  outerRingsMesh.count = 0;
+  innerHalosMesh.count = 0;
+  group.add(outerRingsMesh);
+  group.add(innerHalosMesh);
+
+  // 2. Comic Spiraling Thermal Updrafts
+  const thermalGeo = new THREE.CylinderGeometry(7.6, 5.2, 62, 16, 1, true);
+  thermalGeo.translate(0, 31, 0);
+  const thermalUniforms = {
+    uTime: sharedUniforms.uTime,
+    uColorA: { value: new THREE.Color('#fffdf6') },
+    uColorB: { value: new THREE.Color('#62e3ff') },
+  };
+  const thermalMat = new THREE.ShaderMaterial({
+    vertexShader: THERMAL_VERTEX_SHADER,
+    fragmentShader: THERMAL_FRAGMENT_SHADER,
+    uniforms: thermalUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const thermalsMesh = new THREE.InstancedMesh(thermalGeo, thermalMat, MAX_THERMALS);
+  thermalsMesh.frustumCulled = false;
+  thermalsMesh.count = 0;
+  thermalsMesh.renderOrder = 2;
+  group.add(thermalsMesh);
+
+  // 3. Pooled Comic Confetti / Sparkle / Petal Particles
+  const particleGeo = new THREE.OctahedronGeometry(0.32, 0);
+  particleGeo.scale(1.25, 0.38, 1.0);
+  const particleMat = new THREE.MeshBasicMaterial({
+    color: '#ffffff',
+    transparent: true,
+    opacity: 0.96,
+  });
+  const particlesMesh = new THREE.InstancedMesh(particleGeo, particleMat, MAX_PARTICLES);
+  particlesMesh.frustumCulled = false;
+  particlesMesh.count = MAX_PARTICLES;
+  group.add(particlesMesh);
+
+  const particles = [];
+  for (let i = 0; i < MAX_PARTICLES; i++) {
+    const isMote = i < AMBIENT_MOTES;
+    const moteColor = i % 5 === 0 ? CONFETTI_COLORS[1] : i % 7 === 0 ? CONFETTI_COLORS[2] : MOTE_COLOR;
+    particles.push({
+      active: isMote,
+      isMote,
+      x: (Math.random() - 0.5) * 95,
+      y: 12 + Math.random() * 48,
+      z: (Math.random() - 0.5) * 95,
+      vx: 0,
+      vy: isMote ? 0.5 + Math.random() * 0.9 : 0,
+      vz: 0,
+      rx: Math.random() * Math.PI * 2,
+      ry: Math.random() * Math.PI * 2,
+      rz: Math.random() * Math.PI * 2,
+      vrx: (Math.random() - 0.5) * 5,
+      vry: (Math.random() - 0.5) * 5,
+      age: 0,
+      life: 1,
+      size: isMote ? 0.44 + Math.random() * 0.42 : 1,
+      color: isMote ? moteColor.clone() : new THREE.Color('#ffffff'),
+    });
+    particlesMesh.setColorAt(i, particles[i].color);
+  }
+  if (particlesMesh.instanceColor) particlesMesh.instanceColor.needsUpdate = true;
+
+  let nextParticleSlot = AMBIENT_MOTES;
+
+  function spawnParticle(x, y, z, vx, vy, vz, life, size, color) {
+    const slot = nextParticleSlot;
+    const p = particles[slot];
+    nextParticleSlot++;
+    if (nextParticleSlot >= MAX_PARTICLES) nextParticleSlot = AMBIENT_MOTES;
+
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.rx = Math.random() * Math.PI * 2;
+    p.ry = Math.random() * Math.PI * 2;
+    p.rz = Math.random() * Math.PI * 2;
+    p.vrx = (Math.random() - 0.5) * 8;
+    p.vry = (Math.random() - 0.5) * 8;
+    p.age = 0;
+    p.life = life;
+    p.size = size;
+    p.color.copy(color);
+    particlesMesh.setColorAt(slot, p.color);
+    if (particlesMesh.instanceColor) particlesMesh.instanceColor.needsUpdate = true;
+  }
+
+  function spawnBurst(x, y, z, count = 24, palette = CONFETTI_COLORS, speedMul = 1.0) {
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + Math.random() * 0.35;
+      const spd = (6 + Math.random() * 13) * speedMul;
+      const col = palette[i % palette.length];
+      spawnParticle(
+        x + Math.cos(a) * 1.8,
+        y + Math.sin(a) * 1.8,
+        z + (Math.random() - 0.5) * 1.6,
+        Math.cos(a) * spd,
+        Math.sin(a) * spd * 0.72 + 3.4,
+        (Math.random() - 0.5) * 10 * speedMul,
+        0.9 + Math.random() * 0.75,
+        1.2 + Math.random() * 0.8,
+        col
+      );
+    }
+  }
+
+  function spawnSkimPuff(x, y, z, isWater, count = 2) {
+    for (let i = 0; i < count; i++) {
+      const col = isWater
+        ? WATER_SPRAY_COLOR
+        : PETAL_COLORS[Math.floor(Math.random() * PETAL_COLORS.length)];
+      spawnParticle(
+        x + (Math.random() - 0.5) * 2.2,
+        y - 0.3,
+        z + (Math.random() - 0.5) * 2.2,
+        (Math.random() - 0.5) * 5.8,
+        2.5 + Math.random() * 4.8,
+        (Math.random() - 0.5) * 5.8,
+        0.65 + Math.random() * 0.55,
+        isWater ? 0.78 + Math.random() * 0.45 : 0.95 + Math.random() * 0.55,
+        col
+      );
+    }
+  }
+
+  function spawnLeafFlutter(x, y, z, leafColor) {
+    for (let i = 0; i < 12; i++) {
+      spawnParticle(
+        x + (Math.random() - 0.5) * 2.6,
+        y + (Math.random() - 0.5) * 1.8,
+        z + (Math.random() - 0.5) * 2.6,
+        (Math.random() - 0.5) * 8.5,
+        2.2 + Math.random() * 4.8,
+        (Math.random() - 0.5) * 8.5,
+        1.1 + Math.random() * 0.8,
+        1.05 + Math.random() * 0.65,
+        leafColor
+      );
+    }
+  }
+
+  const activeRings = [];
+  const activeThermals = [];
+  const collectedIds = new Set();
+
+  let currentCenterCX = Infinity;
+  let currentCenterCZ = Infinity;
+  let skimEmitTimer = 0;
+
+  function rebuildForGrid(centerCX, centerCZ) {
+    activeRings.length = 0;
+    activeThermals.length = 0;
+
+    for (let dz = -GRID_RADIUS; dz <= GRID_RADIUS; dz++) {
+      for (let dx = -GRID_RADIUS; dx <= GRID_RADIUS; dx++) {
+        const cx = centerCX + dx;
+        const cz = centerCZ + dz;
+
+        const chunkCenterZ = cz * CHUNK_SIZE;
+        const riverChunkX = Math.round(getRiverCenterX(chunkCenterZ) / CHUNK_SIZE);
+        const isRiverChunk = cx === riverChunkX;
+        const isOriginChunk = cx === 0 && cz === 0;
+
+        const ringCount = isRiverChunk ? 3 : 2;
+        const baseZ = isOriginChunk
+          ? -44
+          : chunkCenterZ + 52 + (hash2D(cx, cz, 102) - 0.5) * 28;
+        const baseX = cx * CHUNK_SIZE + (hash2D(cx, cz, 103) - 0.5) * 76;
+        const headingAngle = (hash2D(cx, cz, 104) - 0.5) * 1.1;
+        const curveRate = (hash2D(cx, cz, 105) - 0.5) * 0.22;
+
+        for (let i = 0; i < ringCount && activeRings.length < MAX_RINGS; i++) {
+          const id = `${cx},${cz},${i}`;
+          if (collectedIds.has(id)) continue;
+
+          let wx;
+          let wz;
+          let yaw;
+
+          if (isRiverChunk) {
+            wz = baseZ - i * 52;
+            wx = getRiverCenterX(wz) + Math.sin(i * 1.05 + cz * 0.7) * 7.5;
+            const nextZ = wz - 14;
+            const nextX = getRiverCenterX(nextZ) + Math.sin((i + 0.3) * 1.05 + cz * 0.7) * 7.5;
+            yaw = Math.atan2(nextX - wx, nextZ - wz);
+          } else {
+            const step = i * 54;
+            const ang = headingAngle + i * curveRate;
+            wx = baseX + Math.sin(ang) * step;
+            wz = baseZ - Math.cos(ang) * step;
+            yaw = ang;
+          }
+
+          const groundY = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
+          const waveHeight = isRiverChunk
+            ? 14.5 + Math.sin(i * 1.15 + cz) * 4.5
+            : 14.0 + hash2D(cx + i, cz - i, 106) * 14.0;
+          const wy = groundY + waveHeight;
+
+          activeRings.push({
+            id,
+            x: wx,
+            y: wy,
+            z: wz,
+            yaw,
+            phase: hash2D(cx + i, cz, 107) * Math.PI * 2,
+            collected: false,
+            collectAnim: 0,
+          });
+        }
+
+        if (activeThermals.length < MAX_THERMALS) {
+          const rx = hash2D(cx * 23 + 1, cz * 47 + 1, 201);
+          const rz = hash2D(cx * 47 + 1, cz * 23 + 1, 202);
+          const wx = cx * CHUNK_SIZE + (rx - 0.5) * (CHUNK_SIZE - 44);
+          const wz = cz * CHUNK_SIZE + (rz - 0.5) * (CHUNK_SIZE - 44);
+          const groundY = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
+
+          activeThermals.push({
+            x: wx,
+            y: groundY - 2,
+            z: wz,
+            radius: 13.0,
+            topY: groundY + 66,
+          });
+        }
+      }
+    }
+
+    for (let i = 0; i < activeThermals.length; i++) {
+      const th = activeThermals[i];
+      _pos.set(th.x, th.y, th.z);
+      _quat.identity();
+      _scale.set(1, 1, 1);
+      _mat.compose(_pos, _quat, _scale);
+      thermalsMesh.setMatrixAt(i, _mat);
+    }
+    thermalsMesh.count = activeThermals.length;
+    thermalsMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  function resetCollected() {
+    collectedIds.clear();
+    currentCenterCX = Infinity;
+    currentCenterCZ = Infinity;
+  }
+
+  function update(dt, elapsedTime, planeState, mode, callbacks) {
+    const px = planeState.position.x;
+    const py = planeState.position.y;
+    const pz = planeState.position.z;
+
+    const cx = Math.round(px / CHUNK_SIZE);
+    const cz = Math.round(pz / CHUNK_SIZE);
+    if (cx !== currentCenterCX || cz !== currentCenterCZ) {
+      currentCenterCX = cx;
+      currentCenterCZ = cz;
+      rebuildForGrid(cx, cz);
+    }
+
+    // Check thermals
+    let thermalStrength = 0;
+    for (let i = 0; i < activeThermals.length; i++) {
+      const th = activeThermals[i];
+      const dx = px - th.x;
+      const dz = pz - th.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < th.radius * th.radius && py > th.y && py < th.topY) {
+        const radial = 1.0 - Math.sqrt(distSq) / th.radius;
+        const heightFade = THREE.MathUtils.clamp((th.topY - py) / 14, 0, 1);
+        thermalStrength = Math.max(thermalStrength, (0.45 + radial * 0.55) * heightFade);
+
+        if (Math.random() < dt * 16) {
+          spawnParticle(
+            px + (Math.random() - 0.5) * 9,
+            py - 4 + Math.random() * 5,
+            pz + (Math.random() - 0.5) * 9,
+            (Math.random() - 0.5) * 1.5,
+            11 + Math.random() * 7,
+            (Math.random() - 0.5) * 1.5,
+            1.05,
+            0.78,
+            Math.random() > 0.45 ? CONFETTI_COLORS[1] : CONFETTI_COLORS[0]
+          );
+        }
+      }
+    }
+
+    // Animate & check golden wind rings
+    let visibleRingIdx = 0;
+    for (let i = 0; i < activeRings.length; i++) {
+      const r = activeRings[i];
+
+      if (r.collected) {
+        r.collectAnim += dt * 2.5;
+        if (r.collectAnim >= 1.0) continue;
+      } else if (mode === 'playing') {
+        const bobY = Math.sin(elapsedTime * 1.7 + r.phase) * 0.75;
+        const dx = px - r.x;
+        const dy = py - (r.y + bobY);
+        const dz = pz - r.z;
+        if (dx * dx + dy * dy + dz * dz < 6.0 * 6.0) {
+          r.collected = true;
+          r.collectAnim = 0.01;
+          collectedIds.add(r.id);
+          if (collectedIds.size > 400) {
+            const first = collectedIds.values().next().value;
+            collectedIds.delete(first);
+          }
+          spawnBurst(r.x, r.y + bobY, r.z, 26, CONFETTI_COLORS, 1.05);
+          if (callbacks.onRingCollect) callbacks.onRingCollect();
+        }
+      }
+
+      const bobY = Math.sin(elapsedTime * 1.7 + r.phase) * 0.75;
+      const scaleVal = r.collected
+        ? 1.0 + r.collectAnim * 0.85
+        : 1.0 + Math.sin(elapsedTime * 2.8 + r.phase) * 0.04;
+      const shrinkFade = r.collected ? Math.max(0.001, 1.0 - r.collectAnim) : 1.0;
+
+      _pos.set(r.x, r.y + bobY, r.z);
+      _euler.set(0, r.yaw, elapsedTime * 0.5 + r.phase, 'YXZ');
+      _quat.setFromEuler(_euler);
+      _scale.set(scaleVal, scaleVal, scaleVal * shrinkFade);
+      _mat.compose(_pos, _quat, _scale);
+
+      outerRingsMesh.setMatrixAt(visibleRingIdx, _mat);
+      innerHalosMesh.setMatrixAt(visibleRingIdx, _mat);
+      visibleRingIdx++;
+    }
+    outerRingsMesh.count = visibleRingIdx;
+    innerHalosMesh.count = visibleRingIdx;
+    outerRingsMesh.instanceMatrix.needsUpdate = true;
+    innerHalosMesh.instanceMatrix.needsUpdate = true;
+
+    // Skimming & cushion puffs
+    if (planeState.isSkimming && mode === 'playing') {
+      skimEmitTimer += dt;
+      if (skimEmitTimer > 0.05) {
+        skimEmitTimer = 0;
+        spawnSkimPuff(px, py - 0.6, pz, planeState.isOverWater, 2);
+      }
+    }
+    if (planeState.justCushioned && mode === 'playing') {
+      spawnSkimPuff(px, py - 0.4, pz, planeState.isOverWater, 16);
+    }
+
+    // Update all pooled particles
+    const moteSpan = 98;
+    const halfMoteSpan = moteSpan * 0.5;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = particles[i];
+      if (!p.active) {
+        _scale.set(0, 0, 0);
+        _mat.compose(_pos.set(0, -999, 0), _quat.identity(), _scale);
+        particlesMesh.setMatrixAt(i, _mat);
+        continue;
+      }
+
+      if (p.isMote) {
+        p.y += p.vy * dt;
+        p.x += Math.sin(elapsedTime * 0.75 + i) * 0.7 * dt;
+        p.z += Math.cos(elapsedTime * 0.65 + i) * 0.7 * dt;
+
+        if (p.x - px > halfMoteSpan) p.x -= moteSpan;
+        else if (p.x - px < -halfMoteSpan) p.x += moteSpan;
+        if (p.z - pz > halfMoteSpan) p.z -= moteSpan;
+        else if (p.z - pz < -halfMoteSpan) p.z += moteSpan;
+        if (p.y - py > 34) p.y -= 68;
+        else if (p.y - py < -34) p.y += 68;
+
+        const twinkle = 0.72 + 0.3 * Math.sin(elapsedTime * 2.6 + i * 1.7);
+        _pos.set(p.x, p.y, p.z);
+        _euler.set(elapsedTime + i, elapsedTime * 0.9 + i, 0);
+        _quat.setFromEuler(_euler);
+        _scale.setScalar(p.size * twinkle);
+        _mat.compose(_pos, _quat, _scale);
+        particlesMesh.setMatrixAt(i, _mat);
+      } else {
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          _scale.set(0, 0, 0);
+          _mat.compose(_pos.set(0, -999, 0), _quat.identity(), _scale);
+          particlesMesh.setMatrixAt(i, _mat);
+          continue;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.vy -= 4.2 * dt;
+        p.vx *= 1 - 1.35 * dt;
+        p.vz *= 1 - 1.35 * dt;
+        p.rx += p.vrx * dt;
+        p.ry += p.vry * dt;
+
+        const lifeRatio = 1.0 - p.age / p.life;
+        const s = p.size * Math.sin(lifeRatio * Math.PI * 0.5);
+        _pos.set(p.x, p.y, p.z);
+        _euler.set(p.rx, p.ry, p.rz);
+        _quat.setFromEuler(_euler);
+        _scale.setScalar(Math.max(0.01, s));
+        _mat.compose(_pos, _quat, _scale);
+        particlesMesh.setMatrixAt(i, _mat);
+      }
+    }
+    particlesMesh.instanceMatrix.needsUpdate = true;
+
+    return thermalStrength;
+  }
+
+  function dispose() {
+    outerRingGeo.dispose();
+    outerRingMat.dispose();
+    innerHaloGeo.dispose();
+    innerHaloMat.dispose();
+    thermalGeo.dispose();
+    thermalMat.dispose();
+    particleGeo.dispose();
+    particleMat.dispose();
+  }
+
+  return {
+    update,
+    resetCollected,
+    spawnBurst,
+    spawnParticle,
+    spawnLeafFlutter,
+    dispose,
+  };
+}
