@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createPaperTexture } from './textures.js';
 import { createCelMaterial } from './shaders/celMaterial.js';
 import { WATER_LEVEL, getRiverCenterX, getTerrainHeight } from './terrainMath.js';
+import { PLANES, computeFlightStats, createDefaultProgress } from './progression.js';
 
 const TRAIL_POINTS = 42;
 
@@ -19,8 +20,7 @@ const TRAIL_VERTEX_SHADER = /* glsl */ `
 
 /**
  * Iconic mesq.me chromatic comic contrail shader:
- * Crisp white ribbon core flanked by electric cyan (#62e3ff) on one edge
- * and hot pop-pink (#ff4fa6) on the opposite edge!
+ * Crisp core ribbon flanked by plane-themed left and right accent print edges.
  */
 const TRAIL_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uCoreColor;
@@ -34,14 +34,12 @@ const TRAIL_FRAGMENT_SHADER = /* glsl */ `
     float headFade = smoothstep(0.0, 0.06, vProgress);
     float tailFade = pow(1.0 - vProgress, 1.65);
 
-    // Chromatic print-edge split across ribbon width (cyan left edge -> cream core -> hot pink right edge)
     vec3 col = uCoreColor;
     float cyanEdge = smoothstep(0.32, 0.08, vSide);
     float pinkEdge = smoothstep(0.68, 0.92, vSide);
     col = mix(col, uCyanColor, cyanEdge);
     col = mix(col, uPinkColor, pinkEdge);
 
-    // Subtle crisp edge softness
     float edgeSoft = smoothstep(0.0, 0.08, vSide) * smoothstep(1.0, 0.92, vSide);
     float alpha = headFade * tailFade * edgeSoft * uOpacity;
     if (alpha < 0.005) discard;
@@ -52,209 +50,339 @@ const TRAIL_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 /**
- * Builds the comic cel-shaded origami paper plane with crisp indigo ink fold creases
- * and playful cyan / hot-pink / pop-yellow craft racing accents.
+ * Returns origami vertex specs tailored to each unlockable plane silhouette:
+ * - classic: balanced cream paper plane
+ * - dart: sleek longer nose, narrow delta wings
+ * - glider: wide high-aspect wings + tall upturned winglets
+ * - nova: swept twin-tail starfighter origami
  */
-function buildOrigamiPlaneMesh(sharedUniforms) {
-  const root = new THREE.Group();
-  const paperTex = createPaperTexture();
+function getPlaneShapeSpec(shape) {
+  if (shape === 'dart') {
+    return {
+      noseZ: -2.18,
+      wingSpan: 1.18,
+      wingTipY: 0.2,
+      wingTipZ: 1.48,
+      innerX: 0.14,
+      innerZ: 1.34,
+      keelY: -0.44,
+      keelZ: 1.06,
+      wingletBaseX: 0.86,
+      wingletBaseZ: 0.56,
+      wingletTipX: 1.24,
+      wingletTipY: 0.34,
+      wingletTipZ: 1.42,
+      twinTail: false,
+    };
+  }
+  if (shape === 'glider') {
+    return {
+      noseZ: -1.72,
+      wingSpan: 1.98,
+      wingTipY: 0.34,
+      wingTipZ: 1.18,
+      innerX: 0.18,
+      innerZ: 1.22,
+      keelY: -0.46,
+      keelZ: 0.92,
+      wingletBaseX: 1.44,
+      wingletBaseZ: 0.32,
+      wingletTipX: 2.12,
+      wingletTipY: 0.62,
+      wingletTipZ: 1.12,
+      twinTail: false,
+    };
+  }
+  if (shape === 'nova') {
+    return {
+      noseZ: -2.05,
+      wingSpan: 1.68,
+      wingTipY: 0.24,
+      wingTipZ: 1.42,
+      innerX: 0.18,
+      innerZ: 1.18,
+      keelY: -0.48,
+      keelZ: 0.98,
+      wingletBaseX: 1.18,
+      wingletBaseZ: 0.36,
+      wingletTipX: 1.78,
+      wingletTipY: 0.48,
+      wingletTipZ: 1.34,
+      twinTail: true,
+    };
+  }
+  // Classic balanced origami fold
+  return {
+    noseZ: -1.8,
+    wingSpan: 1.48,
+    wingTipY: 0.26,
+    wingTipZ: 1.4,
+    innerX: 0.16,
+    innerZ: 1.26,
+    keelY: -0.48,
+    keelZ: 0.96,
+    wingletBaseX: 1.05,
+    wingletBaseZ: 0.45,
+    wingletTipX: 1.56,
+    wingletTipY: 0.39,
+    wingletTipZ: 1.32,
+    twinTail: false,
+  };
+}
 
-  // Main bright cream folded wings
-  const wingGeo = new THREE.BufferGeometry();
-  const wingPositions = new Float32Array([
+/**
+ * Builds a comic cel-shaded origami paper plane mesh with crisp ink fold creases
+ * and custom colorway/geometry for any plane in the shop catalog.
+ */
+function buildOrigamiPlaneMesh(sharedUniforms, paperTex, planeDef) {
+  const root = new THREE.Group();
+  const s = getPlaneShapeSpec(planeDef.shape);
+  const c = planeDef.colors;
+  const geometries = [];
+  const materials = [];
+
+  // Main folded wings + upturned winglets (+ optional twin dorsal tail fins for Nova)
+  const wingVerts = [
     // Left main wing
-    0.0, 0.0, -1.8,
-    -1.48, 0.26, 1.4,
-    -0.16, 0.06, 1.26,
+    0.0, 0.0, s.noseZ,
+    -s.wingSpan, s.wingTipY, s.wingTipZ,
+    -s.innerX, 0.06, s.innerZ,
 
     // Right main wing
-    0.0, 0.0, -1.8,
-    0.16, 0.06, 1.26,
-    1.48, 0.26, 1.4,
+    0.0, 0.0, s.noseZ,
+    s.innerX, 0.06, s.innerZ,
+    s.wingSpan, s.wingTipY, s.wingTipZ,
 
     // Left upturned winglet fold
-    -1.05, 0.18, 0.45,
-    -1.56, 0.39, 1.32,
-    -1.48, 0.26, 1.4,
+    -s.wingletBaseX, s.wingTipY * 0.68, s.wingletBaseZ,
+    -s.wingletTipX, s.wingletTipY, s.wingletTipZ,
+    -s.wingSpan, s.wingTipY, s.wingTipZ,
 
     // Right upturned winglet fold
-    1.05, 0.18, 0.45,
-    1.48, 0.26, 1.4,
-    1.56, 0.39, 1.32,
-  ]);
-  const wingUVs = new Float32Array([
+    s.wingletBaseX, s.wingTipY * 0.68, s.wingletBaseZ,
+    s.wingSpan, s.wingTipY, s.wingTipZ,
+    s.wingletTipX, s.wingletTipY, s.wingletTipZ,
+  ];
+
+  const wingUVList = [
     0.5, 0.0, 0.0, 1.0, 0.45, 0.95,
     0.5, 0.0, 0.55, 0.95, 1.0, 1.0,
     0.12, 0.65, 0.0, 0.98, 0.04, 1.0,
     0.88, 0.65, 0.96, 1.0, 1.0, 0.98,
-  ]);
-  wingGeo.setAttribute('position', new THREE.BufferAttribute(wingPositions, 3));
-  wingGeo.setAttribute('uv', new THREE.BufferAttribute(wingUVs, 2));
+  ];
+
+  if (s.twinTail) {
+    wingVerts.push(
+      // Left swept tail fin
+      -0.46, 0.1, 0.42,
+      -0.78, 0.64, 1.38,
+      -0.52, 0.12, 1.34,
+      // Right swept tail fin
+      0.46, 0.1, 0.42,
+      0.52, 0.12, 1.34,
+      0.78, 0.64, 1.38
+    );
+    wingUVList.push(
+      0.3, 0.4, 0.2, 1.0, 0.35, 1.0,
+      0.7, 0.4, 0.65, 1.0, 0.8, 1.0
+    );
+  }
+
+  const wingGeo = new THREE.BufferGeometry();
+  wingGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(wingVerts), 3));
+  wingGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(wingUVList), 2));
   wingGeo.computeVertexNormals();
+  geometries.push(wingGeo);
 
   const wingMat = createCelMaterial(sharedUniforms, {
-    color: '#fffdf6',
+    color: c.wing,
     map: paperTex,
     rimStrength: 0.48,
-    specularStrength: 0.18,
+    specularStrength: 0.2,
     halftoneScale: 5.0,
     halftoneAmount: 0.32,
     side: THREE.DoubleSide,
   });
-  const wingsMesh = new THREE.Mesh(wingGeo, wingMat);
-  root.add(wingsMesh);
+  materials.push(wingMat);
+  root.add(new THREE.Mesh(wingGeo, wingMat));
 
-  // Center folded belly keel (slightly cool lavender-cream shadow tint)
+  // Center folded belly keel
   const keelGeo = new THREE.BufferGeometry();
-  const keelPositions = new Float32Array([
-    0.0, 0.0, -1.8,
-    -0.16, 0.06, 1.26,
-    0.0, -0.48, 0.96,
+  keelGeo.setAttribute(
+    'position',
+    new THREE.BufferAttribute(
+      new Float32Array([
+        0.0, 0.0, s.noseZ,
+        -s.innerX, 0.06, s.innerZ,
+        0.0, s.keelY, s.keelZ,
 
-    0.0, 0.0, -1.8,
-    0.0, -0.48, 0.96,
-    0.16, 0.06, 1.26,
-  ]);
-  keelGeo.setAttribute('position', new THREE.BufferAttribute(keelPositions, 3));
+        0.0, 0.0, s.noseZ,
+        0.0, s.keelY, s.keelZ,
+        s.innerX, 0.06, s.innerZ,
+      ]),
+      3
+    )
+  );
   keelGeo.computeVertexNormals();
+  geometries.push(keelGeo);
 
   const keelMat = createCelMaterial(sharedUniforms, {
-    color: '#e8e0ff',
+    color: c.keel,
     rimStrength: 0.42,
     halftoneScale: 5.0,
     halftoneAmount: 0.44,
     side: THREE.DoubleSide,
   });
-  const keelMesh = new THREE.Mesh(keelGeo, keelMat);
-  root.add(keelMesh);
+  materials.push(keelMat);
+  root.add(new THREE.Mesh(keelGeo, keelMat));
 
-  // Signature mesq.me playful sticker stripes: Hot Pink on left wing, Electric Cyan on right wing!
+  // Left & Right racing sticker stripes scaled proportionally to span
+  const sx = s.wingSpan / 1.48;
+  const sz = s.wingTipZ / 1.4;
+
   const leftStripeGeo = new THREE.BufferGeometry();
   leftStripeGeo.setAttribute(
     'position',
     new THREE.BufferAttribute(
       new Float32Array([
-        -0.6, 0.15, 0.88,
-        -1.3, 0.265, 1.18,
-        -1.42, 0.282, 1.36,
-        -0.6, 0.15, 0.88,
-        -1.42, 0.282, 1.36,
-        -0.66, 0.156, 1.18,
+        -0.6 * sx, s.wingTipY * 0.58, 0.88 * sz,
+        -1.3 * sx, s.wingTipY * 1.02, 1.18 * sz,
+        -1.42 * sx, s.wingTipY * 1.08, 1.36 * sz,
+        -0.6 * sx, s.wingTipY * 0.58, 0.88 * sz,
+        -1.42 * sx, s.wingTipY * 1.08, 1.36 * sz,
+        -0.66 * sx, s.wingTipY * 0.6, 1.18 * sz,
       ]),
       3
     )
   );
   leftStripeGeo.computeVertexNormals();
-  const pinkMat = createCelMaterial(sharedUniforms, {
-    color: '#ff4fa6',
-    emissive: '#ff4fa6',
-    emissiveIntensity: 0.18,
+  geometries.push(leftStripeGeo);
+
+  const leftMat = createCelMaterial(sharedUniforms, {
+    color: c.leftStripe,
+    emissive: c.leftStripe,
+    emissiveIntensity: 0.22,
     rimStrength: 0.2,
     halftoneAmount: 0.0,
     side: THREE.DoubleSide,
   });
-  root.add(new THREE.Mesh(leftStripeGeo, pinkMat));
+  materials.push(leftMat);
+  root.add(new THREE.Mesh(leftStripeGeo, leftMat));
 
   const rightStripeGeo = new THREE.BufferGeometry();
   rightStripeGeo.setAttribute(
     'position',
     new THREE.BufferAttribute(
       new Float32Array([
-        0.6, 0.15, 0.88,
-        1.42, 0.282, 1.36,
-        1.3, 0.265, 1.18,
-        0.6, 0.15, 0.88,
-        0.66, 0.156, 1.18,
-        1.42, 0.282, 1.36,
+        0.6 * sx, s.wingTipY * 0.58, 0.88 * sz,
+        1.42 * sx, s.wingTipY * 1.08, 1.36 * sz,
+        1.3 * sx, s.wingTipY * 1.02, 1.18 * sz,
+        0.6 * sx, s.wingTipY * 0.58, 0.88 * sz,
+        0.66 * sx, s.wingTipY * 0.6, 1.18 * sz,
+        1.42 * sx, s.wingTipY * 1.08, 1.36 * sz,
       ]),
       3
     )
   );
   rightStripeGeo.computeVertexNormals();
-  const cyanMat = createCelMaterial(sharedUniforms, {
-    color: '#62e3ff',
-    emissive: '#62e3ff',
-    emissiveIntensity: 0.18,
+  geometries.push(rightStripeGeo);
+
+  const rightMat = createCelMaterial(sharedUniforms, {
+    color: c.rightStripe,
+    emissive: c.rightStripe,
+    emissiveIntensity: 0.22,
     rimStrength: 0.2,
     halftoneAmount: 0.0,
     side: THREE.DoubleSide,
   });
-  root.add(new THREE.Mesh(rightStripeGeo, cyanMat));
+  materials.push(rightMat);
+  root.add(new THREE.Mesh(rightStripeGeo, rightMat));
 
-  // Pop-yellow nose tip accent sticker!
+  // Nose tip accent sticker
   const noseAccentGeo = new THREE.BufferGeometry();
   noseAccentGeo.setAttribute(
     'position',
     new THREE.BufferAttribute(
       new Float32Array([
-        0.0, 0.025, -1.78,
-        -0.34, 0.085, -1.04,
-        -0.06, 0.042, -1.08,
+        0.0, 0.025, s.noseZ + 0.02,
+        -0.34 * sx, 0.085, s.noseZ + 0.76,
+        -0.06, 0.042, s.noseZ + 0.72,
 
-        0.0, 0.025, -1.78,
-        0.06, 0.042, -1.08,
-        0.34, 0.085, -1.04,
+        0.0, 0.025, s.noseZ + 0.02,
+        0.06, 0.042, s.noseZ + 0.72,
+        0.34 * sx, 0.085, s.noseZ + 0.76,
       ]),
       3
     )
   );
   noseAccentGeo.computeVertexNormals();
-  const yellowMat = createCelMaterial(sharedUniforms, {
-    color: '#ffd23a',
-    emissive: '#ffd23a',
-    emissiveIntensity: 0.16,
+  geometries.push(noseAccentGeo);
+
+  const noseMat = createCelMaterial(sharedUniforms, {
+    color: c.nose,
+    emissive: c.nose,
+    emissiveIntensity: 0.2,
     rimStrength: 0.15,
     halftoneAmount: 0.0,
     side: THREE.DoubleSide,
   });
-  root.add(new THREE.Mesh(noseAccentGeo, yellowMat));
+  materials.push(noseMat);
+  root.add(new THREE.Mesh(noseAccentGeo, noseMat));
 
-  // Crisp hand-inked #1b1540 outline & fold crease lines along every paper fold!
+  // Crisp hand-inked outline & fold crease lines
+  const inkVerts = [
+    0.0, 0.01, s.noseZ - 0.01,  -s.wingSpan - 0.01, s.wingTipY + 0.01, s.wingTipZ + 0.01,
+    -s.wingSpan - 0.01, s.wingTipY + 0.01, s.wingTipZ + 0.01,  -s.innerX, 0.07, s.innerZ + 0.01,
+    0.0, 0.01, s.noseZ - 0.01,  -s.innerX, 0.07, s.innerZ + 0.01,
+
+    0.0, 0.01, s.noseZ - 0.01,   s.wingSpan + 0.01, s.wingTipY + 0.01, s.wingTipZ + 0.01,
+    s.wingSpan + 0.01, s.wingTipY + 0.01, s.wingTipZ + 0.01,    s.innerX, 0.07, s.innerZ + 0.01,
+    0.0, 0.01, s.noseZ - 0.01,   s.innerX, 0.07, s.innerZ + 0.01,
+
+    0.0, 0.0, s.noseZ - 0.01,    0.0, s.keelY - 0.01, s.keelZ,
+    -s.innerX, 0.06, s.innerZ + 0.01,  0.0, s.keelY - 0.01, s.keelZ,
+    s.innerX, 0.06, s.innerZ + 0.01,   0.0, s.keelY - 0.01, s.keelZ,
+
+    -s.wingletBaseX, s.wingTipY * 0.68 + 0.01, s.wingletBaseZ,  -s.wingletTipX, s.wingletTipY + 0.01, s.wingletTipZ,
+    -s.wingletTipX, s.wingletTipY + 0.01, s.wingletTipZ,        -s.wingSpan - 0.01, s.wingTipY + 0.01, s.wingTipZ + 0.01,
+    s.wingletBaseX, s.wingTipY * 0.68 + 0.01, s.wingletBaseZ,    s.wingletTipX, s.wingletTipY + 0.01, s.wingletTipZ,
+    s.wingletTipX, s.wingletTipY + 0.01, s.wingletTipZ,          s.wingSpan + 0.01, s.wingTipY + 0.01, s.wingTipZ + 0.01,
+  ];
+  if (s.twinTail) {
+    inkVerts.push(
+      -0.46, 0.11, 0.42,  -0.78, 0.65, 1.38,
+      -0.78, 0.65, 1.38,  -0.52, 0.13, 1.34,
+      0.46, 0.11, 0.42,    0.78, 0.65, 1.38,
+      0.78, 0.65, 1.38,    0.52, 0.13, 1.34
+    );
+  }
   const inkLinesGeo = new THREE.BufferGeometry();
-  inkLinesGeo.setAttribute(
-    'position',
-    new THREE.BufferAttribute(
-      new Float32Array([
-        // Left leading & trailing edges + spine crease
-        0.0, 0.01, -1.81,   -1.49, 0.27, 1.41,
-        -1.49, 0.27, 1.41,  -0.16, 0.07, 1.27,
-        0.0, 0.01, -1.81,   -0.16, 0.07, 1.27,
-        // Right leading & trailing edges + spine crease
-        0.0, 0.01, -1.81,   1.49, 0.27, 1.41,
-        1.49, 0.27, 1.41,   0.16, 0.07, 1.27,
-        0.0, 0.01, -1.81,   0.16, 0.07, 1.27,
-        // Belly keel ridge & rear notch
-        0.0, 0.0, -1.81,    0.0, -0.49, 0.96,
-        -0.16, 0.06, 1.27,  0.0, -0.49, 0.96,
-        0.16, 0.06, 1.27,   0.0, -0.49, 0.96,
-        // Winglet creases
-        -1.05, 0.19, 0.45,  -1.57, 0.4, 1.32,
-        -1.57, 0.4, 1.32,   -1.49, 0.27, 1.41,
-        1.05, 0.19, 0.45,   1.57, 0.4, 1.32,
-        1.57, 0.4, 1.32,    1.49, 0.27, 1.41,
-      ]),
-      3
-    )
-  );
+  inkLinesGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(inkVerts), 3));
+  geometries.push(inkLinesGeo);
+
   const inkLineMat = new THREE.LineBasicMaterial({
-    color: '#1b1540',
+    color: c.ink,
     transparent: true,
     opacity: 0.92,
   });
-  const inkLines = new THREE.LineSegments(inkLinesGeo, inkLineMat);
-  root.add(inkLines);
+  materials.push(inkLineMat);
+  root.add(new THREE.LineSegments(inkLinesGeo, inkLineMat));
 
   const dispose = () => {
-    [wingGeo, keelGeo, leftStripeGeo, rightStripeGeo, noseAccentGeo, inkLinesGeo].forEach((g) => g.dispose());
-    [wingMat, keelMat, pinkMat, cyanMat, yellowMat, inkLineMat].forEach((m) => m.dispose());
-    paperTex.dispose();
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => m.dispose());
   };
 
-  return { root, dispose };
+  return {
+    root,
+    leftTip: new THREE.Vector3(-s.wingletTipX, s.wingletTipY, s.wingletTipZ),
+    rightTip: new THREE.Vector3(s.wingletTipX, s.wingletTipY, s.wingletTipZ),
+    dispose,
+  };
 }
 
 /**
- * Zero-allocation mesq.me chromatic wingtip wind ribbon (white core + cyan & hot-pink edges).
+ * Zero-allocation chromatic wingtip wind ribbon.
  */
 function createWindRibbon(scene) {
   const vertexCount = TRAIL_POINTS * 2;
@@ -303,6 +431,12 @@ function createWindRibbon(scene) {
   const centerHistory = new Float32Array(TRAIL_POINTS * 3);
   const sideHistory = new Float32Array(TRAIL_POINTS * 3);
   let initialized = false;
+
+  function setColors(coreHex, leftHex, rightHex) {
+    mat.uniforms.uCoreColor.value.set(coreHex);
+    mat.uniforms.uCyanColor.value.set(leftHex);
+    mat.uniforms.uPinkColor.value.set(rightHex);
+  }
 
   function reset(worldPos) {
     for (let i = 0; i < TRAIL_POINTS; i++) {
@@ -367,7 +501,7 @@ function createWindRibbon(scene) {
     mat.dispose();
   }
 
-  return { update, reset, dispose };
+  return { update, reset, setColors, dispose };
 }
 
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -379,50 +513,81 @@ const _leftTipWorld = new THREE.Vector3();
 const _rightTipWorld = new THREE.Vector3();
 
 /**
- * Player-controlled comic origami paper plane with silky energy-conserving gliding,
- * cushion-breeze protection, chromatic trails, and Wind Rush tailwind synergy.
+ * Player-controlled comic origami paper plane with upgradeable gliding stats,
+ * swappable 3D origami models, thermal riding, and ground/water crash detection.
  */
-export function createPaperPlane(scene, sharedUniforms) {
-  const { root: modelRoot, dispose: disposeModel } = buildOrigamiPlaneMesh(sharedUniforms);
-
+export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES.classic) {
+  const paperTex = createPaperTexture();
   const container = new THREE.Group();
-  container.add(modelRoot);
   scene.add(container);
 
   const leftTrail = createWindRibbon(scene);
   const rightTrail = createWindRibbon(scene);
 
+  let currentModel = null;
+  let flightStats = computeFlightStats(createDefaultProgress());
+
   const state = {
     position: new THREE.Vector3(getRiverCenterX(0), 34, 0),
-    velocity: new THREE.Vector3(0, 0, -27),
+    velocity: new THREE.Vector3(0, 0, -26),
     yaw: 0,
     pitch: -0.04,
     roll: 0,
-    speed: 27,
+    speed: 26,
     breeze: 1.0,
     surgeTimer: 0,
     altitudeAboveGround: 28,
     isSkimming: false,
     isOverWater: false,
     isBoosting: false,
-    justCushioned: false,
     inThermal: false,
+    crashed: false,
+    crashSurface: 'ground',
+    crashTime: 0,
     distanceFlown: 0,
     elapsed: 0,
-    cushionCooldown: 0,
   };
 
-  function syncTransform(dt, steerInput, tailwindBoost = 0) {
+  function setPlaneDef(planeDef) {
+    const def = planeDef || PLANES.classic;
+    if (currentModel) {
+      container.remove(currentModel.root);
+      currentModel.dispose();
+    }
+    currentModel = buildOrigamiPlaneMesh(sharedUniforms, paperTex, def);
+    container.add(currentModel.root);
+    _leftTipLocal.copy(currentModel.leftTip);
+    _rightTipLocal.copy(currentModel.rightTip);
+    leftTrail.setColors(def.colors.trailCore, def.colors.trailLeft, def.colors.trailRight);
+    rightTrail.setColors(def.colors.trailCore, def.colors.trailLeft, def.colors.trailRight);
+    syncTransform(0, 0);
+    leftTrail.reset(_leftTipWorld);
+    rightTrail.reset(_rightTipWorld);
+  }
+
+  function setFlightStats(nextStats) {
+    if (nextStats) flightStats = nextStats;
+  }
+
+  function syncTransform(dt, steerInput) {
     container.position.copy(state.position);
     _euler.set(state.pitch, state.yaw, state.roll, 'YXZ');
     container.quaternion.setFromEuler(_euler);
 
-    const flutter = Math.sin(state.elapsed * 4.0) * 0.02;
-    const speedRatio = THREE.MathUtils.clamp((state.speed - 18) / 32, 0, 1);
-    modelRoot.rotation.z = flutter - steerInput * 0.065;
-    modelRoot.rotation.x = Math.cos(state.elapsed * 2.6) * 0.012 + (state.isBoosting ? 0.035 : 0);
-    const flex = 1.0 + Math.sin(state.elapsed * 6.5) * 0.01 + (state.isBoosting ? 0.028 : 0);
-    modelRoot.scale.set(flex, 1.0 / Math.sqrt(flex), 1.0);
+    if (currentModel) {
+      const modelRoot = currentModel.root;
+      if (state.crashed) {
+        modelRoot.rotation.z = Math.sin(state.crashTime * 14) * 0.08 * Math.exp(-state.crashTime * 4.5);
+        modelRoot.rotation.x = 0.06;
+        modelRoot.scale.set(1.0, 0.92, 0.96);
+      } else {
+        const flutter = Math.sin(state.elapsed * 4.0) * 0.02;
+        modelRoot.rotation.z = flutter - steerInput * 0.065;
+        modelRoot.rotation.x = Math.cos(state.elapsed * 2.6) * 0.012 + (state.isBoosting ? 0.035 : 0);
+        const flex = 1.0 + Math.sin(state.elapsed * 6.5) * 0.01 + (state.isBoosting ? 0.028 : 0);
+        modelRoot.scale.set(flex, 1.0 / Math.sqrt(flex), 1.0);
+      }
+    }
 
     container.updateMatrixWorld(true);
 
@@ -430,16 +595,18 @@ export function createPaperPlane(scene, sharedUniforms) {
     _rightTipWorld.copy(_rightTipLocal).applyMatrix4(container.matrixWorld);
     _right.set(1, 0, 0).applyQuaternion(container.quaternion).normalize();
 
+    const speedRatio = THREE.MathUtils.clamp((state.speed - 16) / 34, 0, 1);
+    const crashFade = state.crashed ? Math.max(0, 1.0 - state.crashTime * 1.4) : 1.0;
     const ribbonOpacity =
-      0.34 +
-      speedRatio * 0.32 +
-      (state.isBoosting ? 0.22 : 0) +
-      (state.surgeTimer > 0 ? 0.22 : 0) +
-      tailwindBoost * 0.22;
+      (0.34 +
+        speedRatio * 0.32 +
+        (state.isBoosting ? 0.22 : 0) +
+        (state.surgeTimer > 0 ? 0.22 : 0)) *
+      crashFade;
     const ribbonWidth =
       0.11 +
       speedRatio * 0.065 +
-      (state.isBoosting || state.surgeTimer > 0 || tailwindBoost > 0.2 ? 0.06 : 0);
+      (state.isBoosting || state.surgeTimer > 0 ? 0.06 : 0);
 
     if (dt > 0) {
       leftTrail.update(_leftTipWorld, _right, ribbonWidth, Math.min(ribbonOpacity, 0.92));
@@ -447,137 +614,170 @@ export function createPaperPlane(scene, sharedUniforms) {
     }
   }
 
-  function teleportTo(wx, wz, yaw = 0) {
-    const groundY = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
-    state.position.set(wx, Math.max(28, groundY + 22), wz);
-    state.yaw = yaw;
-    state.pitch = -0.04;
+  function findSafeSpawnY(wx, wz, clearance) {
+    let maxGround = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
+    // Sample ahead along -Z so spawn always clears upcoming ridges cleanly
+    for (let step = 1; step <= 4; step++) {
+      const g = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz - step * 18));
+      if (g > maxGround) maxGround = g;
+    }
+    return Math.max(26, maxGround + clearance);
+  }
+
+  function resetForBiome(anchorX = 0, anchorZ = 0, isRunStart = false) {
+    const wx = anchorX === 0 && anchorZ === 0 ? getRiverCenterX(0) : anchorX;
+    const wz = anchorZ;
+    const clearance = isRunStart ? flightStats.launchHeight : 24;
+    const spawnY = findSafeSpawnY(wx, wz, clearance);
+
+    state.position.set(wx, spawnY, wz);
+    state.yaw = 0;
+    state.pitch = -0.03;
     state.roll = 0;
-    state.speed = 28;
+    state.speed = isRunStart ? flightStats.launchSpeed : 26;
     state.breeze = 1.0;
-    state.surgeTimer = 0.6;
-    syncTransform(0, 0, 0);
+    state.surgeTimer = isRunStart ? 0.55 : 0;
+    state.distanceFlown = 0;
+    state.crashed = false;
+    state.crashTime = 0;
+    state.isBoosting = false;
+    state.isSkimming = false;
+    state.inThermal = false;
+
+    const surfY = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
+    state.altitudeAboveGround = spawnY - surfY;
+
+    syncTransform(0, 0);
     leftTrail.reset(_leftTipWorld);
     rightTrail.reset(_rightTipWorld);
   }
 
-  function resetToValley() {
-    state.distanceFlown = 0;
-    state.justCushioned = false;
-    teleportTo(getRiverCenterX(0), 0, 0);
+  function triggerRingSurge() {
+    state.surgeTimer = 1.15;
+    state.breeze = Math.min(1.0, state.breeze + flightStats.ringBreezeRefill);
+    state.speed = Math.min(flightStats.maxSpeed, Math.max(state.speed + flightStats.ringSurgeSpeed, flightStats.cruiseSpeed + 4));
   }
 
-  function triggerRingSurge(extraSpeed = 6.0) {
-    state.surgeTimer = 1.25;
-    state.breeze = Math.min(1.0, state.breeze + 0.38);
-    state.speed = Math.min(54, Math.max(state.speed + extraSpeed, 33));
-  }
-
-  function triggerPlayfulHop() {
-    state.breeze = Math.min(1.0, state.breeze + 0.22);
-    state.pitch = Math.min(0.45, Math.max(state.pitch + 0.12, 0.15));
-    state.speed = Math.min(52, state.speed + 3.5);
-  }
-
-  function update(dt, input, mode, thermalStrength = 0, tailwindBoost = 0) {
+  function update(dt, input, mode, thermalStrength = 0) {
     state.elapsed += dt;
-    state.justCushioned = false;
     state.inThermal = thermalStrength > 0.01;
-    if (state.cushionCooldown > 0) state.cushionCooldown -= dt;
     if (state.surgeTimer > 0) state.surgeTimer = Math.max(0, state.surgeTimer - dt);
+
+    // Post-crash resting state on the ground/water
+    if (mode === 'dead' || state.crashed) {
+      state.crashTime += dt;
+      state.isBoosting = false;
+      state.isSkimming = false;
+      state.speed = Math.max(0, state.speed - 45 * dt);
+      state.pitch = THREE.MathUtils.lerp(state.pitch, -0.22, 1 - Math.exp(-5.0 * dt));
+      state.roll = THREE.MathUtils.lerp(state.roll, 0.34, 1 - Math.exp(-4.0 * dt));
+      syncTransform(dt, 0);
+      return;
+    }
 
     let steer = 0;
     let pitchCmd = 0;
     let boostCmd = false;
 
-    if (mode === 'title') {
+    if (mode === 'home') {
+      // Smooth showcase autopilot high over the selected biome
       const lookAheadZ = state.position.z - 55;
-      const targetX = getRiverCenterX(lookAheadZ) + Math.sin(state.elapsed * 0.28) * 18;
+      const targetX =
+        state.position.x + Math.sin(state.elapsed * 0.25) * 26 - (state.position.x - getRiverCenterX(lookAheadZ)) * 0.22;
       const desiredHeading = Math.atan2(-(targetX - state.position.x), -(lookAheadZ - state.position.z));
       let angleDiff = desiredHeading - state.yaw;
       while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
       while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
-      steer = THREE.MathUtils.clamp(-angleDiff * 1.4, -0.75, 0.75);
-      const groundAhead = Math.max(WATER_LEVEL, getTerrainHeight(state.position.x, state.position.z - 25));
-      const targetY = Math.max(26, groundAhead + 18) + Math.sin(state.elapsed * 0.45) * 4.5;
-      pitchCmd = THREE.MathUtils.clamp((targetY - state.position.y) * 0.06, -0.4, 0.45);
+      steer = THREE.MathUtils.clamp(-angleDiff * 1.2, -0.65, 0.65);
+      const groundAhead = Math.max(
+        WATER_LEVEL,
+        getTerrainHeight(state.position.x, state.position.z - 28),
+        getTerrainHeight(state.position.x, state.position.z - 56)
+      );
+      const targetY = Math.max(28, groundAhead + 20) + Math.sin(state.elapsed * 0.45) * 4.0;
+      pitchCmd = THREE.MathUtils.clamp((targetY - state.position.y) * 0.075, -0.35, 0.48);
     } else if (mode === 'playing') {
       steer = input.steer;
       pitchCmd = input.pitch;
       boostCmd = input.boost;
     }
 
-    // Player-owned rolling & gentle, unforced horizontal glide:
-    // - Active steering banks smoothly (and counter-steering flattens briskly when the player asks)
-    // - Releasing input lets the plane hold its lean and VERY slowly settle back to horizontal
-    // - Automatic horizontal turn from banking alone is relaxed so the plane never feels yanked
+    // Player-owned unforced rolling & gentle horizontal glide (per AGENTS.md)
+    const handling = flightStats.handlingMul;
     const targetRoll = -steer * 0.78;
     let rollRate;
     if (Math.abs(steer) > 0.02) {
       const counterSteering = steer * state.roll > 0.01;
-      rollRate = counterSteering ? 6.8 : 4.6;
+      rollRate = (counterSteering ? 6.8 : 4.6) * handling;
     } else {
-      // Very slow, organic paper-dihedral self-leveling so the game never feels forced
-      rollRate = mode === 'title' ? 2.6 : 0.55;
+      rollRate = mode === 'home' ? 2.6 : 0.55;
     }
     state.roll = THREE.MathUtils.lerp(state.roll, targetRoll, 1 - Math.exp(-rollRate * dt));
-
-    // Gentle bank-induced horizontal turn + direct player yaw authority while actively steering
-    state.yaw += state.roll * 0.62 * dt - steer * 0.52 * dt;
+    state.yaw += state.roll * 0.62 * dt - steer * 0.52 * handling * dt;
 
     if (Math.abs(pitchCmd) > 0.02) {
-      state.pitch += pitchCmd * 1.38 * dt;
+      state.pitch += pitchCmd * 1.38 * handling * dt;
     } else {
-      // Very slow, relaxed pitch settling so dives and climbs hold naturally
-      const pitchRelax = mode === 'title' ? 1.6 : 0.38;
-      state.pitch = THREE.MathUtils.lerp(state.pitch, -0.035, 1 - Math.exp(-pitchRelax * dt));
+      const pitchRelax = mode === 'home' ? 1.6 : 0.38;
+      state.pitch = THREE.MathUtils.lerp(state.pitch, -0.04, 1 - Math.exp(-pitchRelax * dt));
     }
 
-    if (state.speed < 18.5 && state.pitch > 0.2) {
-      state.pitch -= (18.5 - state.speed) * 0.16 * dt;
+    // Energy stall softness: climbing steeply when slow gently drops the nose
+    const stallSpeed = flightStats.minSpeed + 3.2;
+    if (mode === 'playing' && state.speed < stallSpeed && state.pitch > 0.1) {
+      state.pitch -= (stallSpeed - state.speed) * 0.24 * dt;
     }
-    state.pitch = THREE.MathUtils.clamp(state.pitch, -0.7, 0.58);
+    state.pitch = THREE.MathUtils.clamp(state.pitch, -0.72, 0.54);
 
-    // Breeze boost energy (super-charged during Wind Rush event!)
-    const wantsBoost = boostCmd && (state.breeze > 0.04 || tailwindBoost > 0.4);
+    // Breeze boost tank (upgradeable capacity & regen)
+    const wantsBoost = mode === 'playing' && boostCmd && state.breeze > 0.03;
     state.isBoosting = wantsBoost;
-    if (wantsBoost && tailwindBoost < 0.4) {
-      state.breeze = Math.max(0, state.breeze - 0.32 * dt);
+    if (wantsBoost) {
+      state.breeze = Math.max(0, state.breeze - flightStats.boostDrainRate * dt);
     } else {
       const regen =
-        0.095 +
-        (state.isSkimming ? 0.26 : 0) +
-        (state.inThermal ? 0.45 : 0) +
-        tailwindBoost * 0.55;
+        flightStats.boostRegenRate +
+        (state.isSkimming ? 0.22 : 0) +
+        (state.inThermal ? 0.42 : 0);
       state.breeze = Math.min(1.0, state.breeze + regen * dt);
     }
 
-    const gravityAccel = -Math.sin(state.pitch) * 22.0;
-    const cruiseTarget = 26.5 + tailwindBoost * 11.5;
-    const drag = (state.speed - cruiseTarget) * 0.72;
-    const boostThrust =
-      (wantsBoost ? 17.5 : 0) +
-      (state.surgeTimer > 0 ? 12.0 : 0) +
-      tailwindBoost * 6.0;
+    // Energy-conserving glider speed & lift
+    const cruiseTarget = mode === 'home' ? 26.5 : flightStats.cruiseSpeed;
+    const gravityAccel = -Math.sin(state.pitch) * 23.5;
+    const drag = (state.speed - cruiseTarget) * 0.68;
+    const boostThrust = (wantsBoost ? flightStats.boostThrust : 0) + (state.surgeTimer > 0 ? 11.5 : 0);
 
     state.speed += (gravityAccel - drag + boostThrust) * dt;
-    state.speed = THREE.MathUtils.clamp(state.speed, 16.5, 55.0);
+    state.speed = THREE.MathUtils.clamp(
+      state.speed,
+      flightStats.minSpeed,
+      mode === 'home' ? 36.0 : flightStats.maxSpeed
+    );
 
     _euler.set(state.pitch, state.yaw, 0, 'YXZ');
     _forward.set(0, 0, -1).applyEuler(_euler).normalize();
     state.velocity.copy(_forward).multiplyScalar(state.speed);
 
-    const naturalSink = -0.8 * (1.0 - THREE.MathUtils.clamp((state.speed - 24) / 24, 0, 0.8));
-    const thermalLift = thermalStrength * 18.5;
-    const boostLift = wantsBoost ? 3.0 : 0;
+    // Natural glide sink scales with Glide Wings upgrade & plane design so upgrades visibly increase distance
+    const speedLiftBonus = THREE.MathUtils.clamp((state.speed - 22) / 30, 0, 0.55);
+    const naturalSink = mode === 'home' ? 0 : -flightStats.sinkRate * (1.0 - speedLiftBonus * 0.45);
+    const thermalLift = thermalStrength * 19.0 * flightStats.thermalLiftMul;
+    const boostLift = wantsBoost ? flightStats.boostLift : 0;
     state.velocity.y += naturalSink + thermalLift + boostLift;
 
+    const prevX = state.position.x;
+    const prevZ = state.position.z;
     state.position.addScaledVector(state.velocity, dt);
+
     if (mode === 'playing') {
-      state.distanceFlown += state.speed * dt;
+      const dx = state.position.x - prevX;
+      const dz = state.position.z - prevZ;
+      state.distanceFlown += Math.hypot(dx, dz);
     }
 
+    // Soft upper sky ceiling
     if (state.position.y > 120) {
       state.position.y = THREE.MathUtils.lerp(state.position.y, 120, 1 - Math.exp(-3 * dt));
       if (state.pitch > 0) state.pitch *= 1 - 2 * dt;
@@ -585,24 +785,32 @@ export function createPaperPlane(scene, sharedUniforms) {
 
     const terrainY = getTerrainHeight(state.position.x, state.position.z);
     const surfaceY = Math.max(WATER_LEVEL, terrainY);
-    state.isOverWater = terrainY <= WATER_LEVEL + 0.15;
+    state.isOverWater = terrainY <= WATER_LEVEL + 0.18;
     state.altitudeAboveGround = state.position.y - surfaceY;
-    state.isSkimming = state.altitudeAboveGround < 3.8 && state.altitudeAboveGround > 0.7;
+    state.isSkimming = mode === 'playing' && state.altitudeAboveGround < 4.0 && state.altitudeAboveGround > 0.9;
 
-    const minClearance = 1.2;
-    if (state.position.y < surfaceY + minClearance) {
-      state.position.y = surfaceY + minClearance;
-      if (state.pitch < 0.24) {
-        state.pitch = THREE.MathUtils.lerp(state.pitch, 0.27, 0.65);
+    if (mode === 'home') {
+      // Showcase autopilot never crashes
+      const safeFloor = surfaceY + 12.0;
+      if (state.position.y < safeFloor) {
+        state.position.y = safeFloor;
+        state.pitch = Math.max(state.pitch, 0.18);
       }
-      state.speed = Math.max(state.speed, 24.0);
-      if (state.cushionCooldown <= 0) {
-        state.justCushioned = true;
-        state.cushionCooldown = 0.55;
+    } else if (mode === 'playing') {
+      // Ground or water collision => DIE!
+      const crashClearance = 0.8;
+      if (state.position.y <= surfaceY + crashClearance) {
+        state.position.y = surfaceY + crashClearance;
+        state.altitudeAboveGround = 0;
+        state.crashed = true;
+        state.crashSurface = state.isOverWater ? 'water' : 'ground';
+        state.crashTime = 0;
+        state.isBoosting = false;
+        state.isSkimming = false;
       }
     }
 
-    syncTransform(dt, steer, tailwindBoost);
+    syncTransform(dt, steer);
   }
 
   function getForward(out) {
@@ -611,21 +819,23 @@ export function createPaperPlane(scene, sharedUniforms) {
   }
 
   function dispose() {
-    disposeModel();
+    if (currentModel) currentModel.dispose();
+    paperTex.dispose();
     leftTrail.dispose();
     rightTrail.dispose();
   }
 
-  resetToValley();
+  setPlaneDef(initialPlaneDef);
+  resetForBiome(0, 0, false);
 
   return {
     container,
     state,
     update,
-    teleportTo,
-    resetToValley,
+    setPlaneDef,
+    setFlightStats,
+    resetForBiome,
     triggerRingSurge,
-    triggerPlayfulHop,
     getForward,
     dispose,
   };

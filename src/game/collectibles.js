@@ -281,7 +281,31 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     }
   }
 
+  function spawnCrashBurst(x, y, z, isWater) {
+    if (isWater) {
+      for (let i = 0; i < 36; i++) {
+        const a = (i / 36) * Math.PI * 2 + Math.random() * 0.25;
+        const spd = 6 + Math.random() * 14;
+        const col = i % 3 === 0 ? CONFETTI_COLORS[1] : WATER_SPRAY_COLOR;
+        spawnParticle(
+          x + Math.cos(a) * 1.4,
+          y + 0.3,
+          z + Math.sin(a) * 1.4,
+          Math.cos(a) * spd,
+          6 + Math.random() * 11,
+          Math.sin(a) * spd,
+          0.95 + Math.random() * 0.65,
+          1.05 + Math.random() * 0.75,
+          col
+        );
+      }
+    } else {
+      spawnBurst(x, y + 0.8, z, 38, CONFETTI_COLORS, 1.25);
+    }
+  }
+
   const activeRings = [];
+  const starterRings = [];
   const activeThermals = [];
   const collectedIds = new Set();
 
@@ -289,9 +313,44 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   let currentCenterCZ = Infinity;
   let skimEmitTimer = 0;
 
+  function setRunStarterRings(startX, startY, startZ) {
+    starterRings.length = 0;
+    const offsets = [
+      { dz: -46, dy: -2.4, dx: 0 },
+      { dz: -96, dy: -5.6, dx: 2.0 },
+      { dz: -148, dy: -8.8, dx: -2.0 },
+    ];
+    for (let i = 0; i < offsets.length; i++) {
+      const o = offsets[i];
+      const wx = startX + o.dx;
+      const wz = startZ + o.dz;
+      const groundY = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
+      const wy = Math.max(groundY + 7.5, startY + o.dy);
+      starterRings.push({
+        id: `starter,${i}`,
+        x: wx,
+        y: wy,
+        z: wz,
+        yaw: 0,
+        phase: i * 1.1,
+        collected: false,
+        collectAnim: 0,
+      });
+    }
+    currentCenterCX = Infinity;
+    currentCenterCZ = Infinity;
+  }
+
   function rebuildForGrid(centerCX, centerCZ) {
     activeRings.length = 0;
     activeThermals.length = 0;
+
+    for (let i = 0; i < starterRings.length && activeRings.length < MAX_RINGS; i++) {
+      const sr = starterRings[i];
+      if (!collectedIds.has(sr.id)) {
+        activeRings.push(sr);
+      }
+    }
 
     for (let dz = -GRID_RADIUS; dz <= GRID_RADIUS; dz++) {
       for (let dx = -GRID_RADIUS; dx <= GRID_RADIUS; dx++) {
@@ -303,10 +362,10 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
         const isRiverChunk = cx === riverChunkX;
         const isOriginChunk = cx === 0 && cz === 0;
 
-        const ringCount = isRiverChunk ? 3 : 2;
+        const ringCount = isRiverChunk ? 4 : 3;
         const baseZ = isOriginChunk
           ? -44
-          : chunkCenterZ + 52 + (hash2D(cx, cz, 102) - 0.5) * 28;
+          : chunkCenterZ + 56 + (hash2D(cx, cz, 102) - 0.5) * 28;
         const baseX = cx * CHUNK_SIZE + (hash2D(cx, cz, 103) - 0.5) * 76;
         const headingAngle = (hash2D(cx, cz, 104) - 0.5) * 1.1;
         const curveRate = (hash2D(cx, cz, 105) - 0.5) * 0.22;
@@ -320,13 +379,13 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
           let yaw;
 
           if (isRiverChunk) {
-            wz = baseZ - i * 52;
+            wz = baseZ - i * 48;
             wx = getRiverCenterX(wz) + Math.sin(i * 1.05 + cz * 0.7) * 7.5;
             const nextZ = wz - 14;
             const nextX = getRiverCenterX(nextZ) + Math.sin((i + 0.3) * 1.05 + cz * 0.7) * 7.5;
             yaw = Math.atan2(nextX - wx, nextZ - wz);
           } else {
-            const step = i * 54;
+            const step = i * 50;
             const ang = headingAngle + i * curveRate;
             wx = baseX + Math.sin(ang) * step;
             wz = baseZ - Math.cos(ang) * step;
@@ -336,7 +395,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
           const groundY = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
           const waveHeight = isRiverChunk
             ? 14.5 + Math.sin(i * 1.15 + cz) * 4.5
-            : 14.0 + hash2D(cx + i, cz - i, 106) * 14.0;
+            : 14.0 + hash2D(cx + i, cz - i, 106) * 13.0;
           const wy = groundY + waveHeight;
 
           activeRings.push({
@@ -362,8 +421,8 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
             x: wx,
             y: groundY - 2,
             z: wz,
-            radius: 13.0,
-            topY: groundY + 66,
+            radius: 13.5,
+            topY: groundY + 68,
           });
         }
       }
@@ -383,11 +442,12 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
 
   function resetCollected() {
     collectedIds.clear();
+    starterRings.length = 0;
     currentCenterCX = Infinity;
     currentCenterCZ = Infinity;
   }
 
-  function update(dt, elapsedTime, planeState, mode, callbacks) {
+  function update(dt, elapsedTime, planeState, mode, callbacks, ringCatchRadius = 6.0) {
     const px = planeState.position.x;
     const py = planeState.position.y;
     const pz = planeState.position.z;
@@ -428,7 +488,8 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       }
     }
 
-    // Animate & check golden wind rings
+    // Animate & check golden coin wind rings (respects Ring Magnet upgrade radius!)
+    const catchSq = ringCatchRadius * ringCatchRadius;
     let visibleRingIdx = 0;
     for (let i = 0; i < activeRings.length; i++) {
       const r = activeRings[i];
@@ -441,7 +502,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
         const dx = px - r.x;
         const dy = py - (r.y + bobY);
         const dz = pz - r.z;
-        if (dx * dx + dy * dy + dz * dz < 6.0 * 6.0) {
+        if (dx * dx + dy * dy + dz * dz < catchSq) {
           r.collected = true;
           r.collectAnim = 0.01;
           collectedIds.add(r.id);
@@ -475,16 +536,13 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     outerRingsMesh.instanceMatrix.needsUpdate = true;
     innerHalosMesh.instanceMatrix.needsUpdate = true;
 
-    // Skimming & cushion puffs
+    // Risk-reward ground/water skim spray
     if (planeState.isSkimming && mode === 'playing') {
       skimEmitTimer += dt;
       if (skimEmitTimer > 0.05) {
         skimEmitTimer = 0;
         spawnSkimPuff(px, py - 0.6, pz, planeState.isOverWater, 2);
       }
-    }
-    if (planeState.justCushioned && mode === 'playing') {
-      spawnSkimPuff(px, py - 0.4, pz, planeState.isOverWater, 16);
     }
 
     // Update all pooled particles
@@ -565,7 +623,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   return {
     update,
     resetCollected,
+    setRunStarterRings,
     spawnBurst,
+    spawnCrashBurst,
     spawnParticle,
     spawnLeafFlutter,
     dispose,

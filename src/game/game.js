@@ -4,24 +4,38 @@ import {
   BIOME_ORDER,
   createAtmosphereState,
   sampleBiomeWeights,
+  setLockedBiome,
   updateAtmosphereFromWeights,
 } from './biomes.js';
+import {
+  PLANES,
+  PLANE_ORDER,
+  UPGRADES,
+  UPGRADE_ORDER,
+  canAffordAnyShopItem,
+  checkBiomeUnlocksForMeters,
+  computeFlightStats,
+  getNextLockedBiome,
+  getUpgradeCost,
+  isBiomeUnlocked,
+  loadProgress,
+  saveProgress,
+} from './progression.js';
 import { createSharedCelUniforms, syncSharedCelUniforms } from './shaders/celMaterial.js';
 import { createPostProcessor } from './postprocess.js';
 import { createSkySystem } from './sky.js';
 import { createWorld } from './world.js';
 import { createPaperPlane } from './plane.js';
 import { createCollectiblesSystem } from './collectibles.js';
-import { createEventsSystem, EVENT_DEFS } from './events.js';
 import { createAudioEngine } from './audio.js';
 import { createControls } from './controls.js';
 import { WATER_LEVEL, getTerrainHeight } from './terrainMath.js';
 
-const STORAGE_KEY = 'papertale_comic_prefs_v2';
+const PREFS_STORAGE_KEY = 'papertale_comic_prefs_v3';
 
 function loadPrefs() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
@@ -30,7 +44,7 @@ function loadPrefs() {
 
 function savePrefs(prefs) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
   } catch {
     // Ignore storage errors
   }
@@ -45,9 +59,9 @@ const _biomeWeights = { cobalt: 1, sakura: 0, mint: 0, starlight: 0, dominant: '
 /**
  * Main Papertale Three.js engine orchestrator:
  * - Custom cel-shading + Ben-Day halftone + comic ink outline post-processing pipeline
- * - Four seamlessly blending vibrant mesq.me-inspired biomes
- * - Four dynamic interactive world events (Starfall, Lanterns, Wind Rush, Bubble Bloom)
- * - Responsive spring-damped chase camera with reactive FOV, chromatic bursts & anime speed-lines
+ * - Four unlockable vibrant comic biomes selectable from Home Menu with scaling coin rates
+ * - Golden wind rings (coins) + spiraling thermal updrafts
+ * - Ground/water crash death flow, single-run meter milestones, and Paper Hangar shop upgrades
  */
 export function createGame(canvas, uiCallbacks = {}) {
   const prefs = {
@@ -56,15 +70,18 @@ export function createGame(canvas, uiCallbacks = {}) {
     quality: 'crisp',
     comicShaders: true,
     halftone: true,
-    bestChimes: 0,
-    bestStreak: 0,
     ...loadPrefs(),
   };
+
+  const progress = loadProgress();
+  let flightStats = computeFlightStats(progress);
+  let activeBiomeId = progress.selectedBiome;
+  setLockedBiome(activeBiomeId);
 
   // 1. Renderer setup (exact vibrant sRGB output, zero ACES desaturation of neon cyan/pink)
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: false, // Depth-texture post-process handles crisp comic edges cleanly
+    antialias: false,
     powerPreference: 'high-performance',
     alpha: false,
   });
@@ -80,17 +97,16 @@ export function createGame(canvas, uiCallbacks = {}) {
   );
 
   // 2. Live Biome Atmosphere & Shared Cel Shader Uniforms
-  const atmosphere = createAtmosphereState('cobalt');
+  const atmosphere = createAtmosphereState(activeBiomeId);
   const sharedUniforms = createSharedCelUniforms(atmosphere);
   sharedUniforms.uHalftoneGlobal.value = prefs.halftone ? 1.0 : 0.0;
-
   scene.background = atmosphere.fogColor.clone();
 
   // 3. Single-Pass Comic Post-Processor
   const postProcess = createPostProcessor(renderer, camera, sharedUniforms);
   postProcess.setEnabled(prefs.comicShaders);
 
-  // Detect software rasterizers (e.g. SwiftShader/llvmpipe) to keep rendering silky smooth
+  // Detect software rasterizers (e.g. SwiftShader/llvmpipe) to keep rendering smooth
   const gl = renderer.getContext();
   const dbgExt = gl.getExtension('WEBGL_debug_renderer_info');
   const gpuName = dbgExt ? String(gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) || '') : '';
@@ -104,12 +120,12 @@ export function createGame(canvas, uiCallbacks = {}) {
   }
   applyQuality();
 
-  // 4. World, Sky, Paper Plane, Collectibles, Dynamic Events, Audio & Controls
+  // 4. World, Sky, Paper Plane, Collectibles, Audio & Controls
   const sky = createSkySystem(scene, atmosphere, sharedUniforms);
   const world = createWorld(scene, atmosphere, sharedUniforms);
-  const plane = createPaperPlane(scene, sharedUniforms);
+  const plane = createPaperPlane(scene, sharedUniforms, PLANES[progress.equippedPlane]);
+  plane.setFlightStats(flightStats);
   const collectibles = createCollectiblesSystem(scene, sharedUniforms);
-  const events = createEventsSystem(scene, sharedUniforms, collectibles);
   const audio = createAudioEngine();
   const controls = createControls(canvas, {
     invertPitch: prefs.invertPitch,
@@ -117,106 +133,163 @@ export function createGame(canvas, uiCallbacks = {}) {
   });
 
   // 5. Runtime State
-  let mode = 'title'; // 'title' | 'playing' | 'paused'
-  let chimes = 0;
-  let streak = 0;
-  let streakTimer = 0;
+  let mode = 'home'; // 'home' | 'playing' | 'paused' | 'dead'
+  let runCoins = 0;
+  let runRings = 0;
+  let runMeters = 0;
+  let runStreak = 0;
+  let runNewBest = false;
+  let runUnlockedBiomes = [];
+  let runCrashSurface = 'ground';
+  let adDoubled = false;
+  let runBestNotified = false;
+  let initialBestBeforeRun = progress.bestMeters;
+
   let elapsedTime = 0;
   let treeBrushCooldown = 0;
   let lastBoostState = false;
   let chromaticPulse = 0;
   let speedLinesSmooth = 0;
-  let activeBiomeId = 'cobalt';
-  let biomeDebounce = 0;
   let rafId = null;
   let lastTimestamp = 0;
   let hudThrottle = 0;
   let cameraInitialized = false;
   let camRoll = 0;
-  let lastEventState = {
-    activeEvent: null,
-    timeRemaining: 0,
-    progress: 0,
-    scoreMultiplier: 1,
-  };
+  let pausedNeedsRender = false;
 
-  function addChimes(amount, isFlowRing = true) {
-    const mult = lastEventState.scoreMultiplier || 1;
-    const gained = amount * (isFlowRing ? mult : 1);
-    chimes += gained;
-    streak++;
-    streakTimer = 8.0;
-    if (chimes > prefs.bestChimes) prefs.bestChimes = chimes;
-    if (streak > prefs.bestStreak) prefs.bestStreak = streak;
-    savePrefs(prefs);
-    chromaticPulse = Math.min(1.0, chromaticPulse + 0.55);
-    if (uiCallbacks.onScorePop) uiCallbacks.onScorePop(chimes, streak, gained);
-    emitHud(true);
+  function getCoinsPerRing() {
+    const b = BIOMES[activeBiomeId] || BIOMES.cobalt;
+    return b.coinValue + (flightStats.bonusCoinsPerRing || 0);
+  }
+
+  function cloneProgress() {
+    return {
+      ...progress,
+      unlockedBiomes: [...progress.unlockedBiomes],
+      ownedPlanes: [...progress.ownedPlanes],
+      upgrades: { ...progress.upgrades },
+      canAffordShop: canAffordAnyShopItem(progress),
+      nextLockedBiome: getNextLockedBiome(progress),
+      coinsPerRing: getCoinsPerRing(),
+      flightStats: { ...flightStats },
+    };
+  }
+
+  function getRunSummary() {
+    return {
+      runCoins,
+      runRings,
+      runMeters,
+      bestMeters: progress.bestMeters,
+      totalCoins: progress.coins,
+      isNewBest: runNewBest,
+      crashSurface: runCrashSurface,
+      biome: BIOMES[activeBiomeId],
+      unlockedBiomes: [...runUnlockedBiomes],
+      nextLockedBiome: getNextLockedBiome(progress),
+      adDoubled,
+      canAffordShop: canAffordAnyShopItem(progress),
+    };
+  }
+
+  function emitProgress() {
+    if (uiCallbacks.onProgressChange) {
+      uiCallbacks.onProgressChange(cloneProgress());
+    }
   }
 
   function handleRingCollect() {
-    addChimes(1, true);
-    plane.triggerRingSurge(6.5);
-    audio.playRingChime(streak);
+    const gained = getCoinsPerRing();
+    runCoins += gained;
+    runRings += 1;
+    runStreak += 1;
+    progress.coins += gained;
+    progress.totalRings += 1;
+    saveProgress(progress);
+
+    plane.triggerRingSurge();
+    audio.playRingChime(runStreak);
+    chromaticPulse = Math.min(1.0, chromaticPulse + 0.55);
+
+    if (uiCallbacks.onCoinCollect) {
+      uiCallbacks.onCoinCollect({ runCoins, gained, totalCoins: progress.coins, rings: runRings });
+    }
+    emitProgress();
+    emitHud(true);
   }
 
-  function handleStarCollect() {
-    addChimes(3, false);
-    plane.triggerRingSurge(8.5);
-    audio.playStarChime();
-  }
+  function handlePlayerCrash() {
+    if (mode !== 'playing') return;
+    mode = 'dead';
+    runCrashSurface = plane.state.crashSurface || 'ground';
+    controls.setEnabled(false);
 
-  function handleLanternCollect() {
-    addChimes(2, false);
-    plane.triggerRingSurge(4.2);
-    audio.playRingChime(streak + 2);
-  }
+    const p = plane.state.position;
+    collectibles.spawnCrashBurst(p.x, p.y, p.z, runCrashSurface === 'water');
+    audio.playCrash(runCrashSurface === 'water');
+    chromaticPulse = 1.0;
 
-  function handleBubblePop() {
-    addChimes(2, false);
-    plane.triggerPlayfulHop();
-    audio.playBubblePop();
+    progress.totalRuns += 1;
+    if (runMeters > progress.bestMeters) {
+      progress.bestMeters = runMeters;
+      runNewBest = true;
+    }
+    const lateUnlocks = checkBiomeUnlocksForMeters(runMeters, progress);
+    if (lateUnlocks.length > 0) {
+      for (const b of lateUnlocks) {
+        if (!runUnlockedBiomes.some((u) => u.id === b.id)) {
+          runUnlockedBiomes.push(b);
+        }
+      }
+    }
+    saveProgress(progress);
+
+    emitProgress();
+    emitHud(true);
+    if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
+    if (uiCallbacks.onPlayerDied) uiCallbacks.onPlayerDied(getRunSummary());
   }
 
   function emitHud(force = false) {
     if (!uiCallbacks.onHudUpdate) return;
     if (!force && hudThrottle < 0.05) return;
     hudThrottle = 0;
+
+    const nextLocked = getNextLockedBiome(progress);
     uiCallbacks.onHudUpdate({
       mode,
-      chimes,
-      streak,
-      streakRatio: Math.max(0, Math.min(1, streakTimer / 8.0)),
-      bestChimes: prefs.bestChimes,
-      bestStreak: prefs.bestStreak,
+      runCoins,
+      totalCoins: progress.coins,
+      coinsPerRing: getCoinsPerRing(),
+      runRings,
+      runMeters,
+      bestMeters: Math.max(progress.bestMeters, runMeters),
+      nextLockedBiome: nextLocked,
       breeze: plane.state.breeze,
       speed: Math.round(plane.state.speed),
       altitude: Math.max(0, Math.round(plane.state.altitudeAboveGround)),
-      distanceKm: (plane.state.distanceFlown / 1000).toFixed(1),
       isSkimming: plane.state.isSkimming,
       inThermal: plane.state.inThermal,
       hasUserMoved: controls.input.hasUserMoved,
       biome: BIOMES[activeBiomeId],
-      event: lastEventState.activeEvent,
-      eventProgress: lastEventState.progress,
-      eventRemaining: Math.ceil(lastEventState.timeRemaining),
+      plane: PLANES[progress.equippedPlane],
       drag: controls.drag,
     });
   }
 
-  function updateCamera(dt, tailwindBoost = 0) {
+  function updateCamera(dt) {
     const pPos = plane.state.position;
     plane.getForward(_forward);
 
-    if (mode === 'title') {
+    if (mode === 'home') {
       const orbitAngle = Math.sin(elapsedTime * 0.24) * 0.42;
-      const dist = 10.6;
+      const dist = 10.2;
       const sideX = Math.sin(plane.state.yaw + orbitAngle + 0.36) * dist;
       const sideZ = Math.cos(plane.state.yaw + orbitAngle + 0.36) * dist;
 
-      _camGoal.set(pPos.x + sideX, pPos.y + 3.4, pPos.z + sideZ);
-      _lookGoal.copy(pPos).addScaledVector(_forward, 9.5);
-      _lookGoal.y -= 0.6;
+      _camGoal.set(pPos.x + sideX, pPos.y + 3.2, pPos.z + sideZ);
+      _lookGoal.copy(pPos).addScaledVector(_forward, 7.5);
+      _lookGoal.y -= 0.5;
 
       if (!cameraInitialized) {
         camera.position.copy(_camGoal);
@@ -234,8 +307,29 @@ export function createGame(canvas, uiCallbacks = {}) {
       return;
     }
 
+    if (mode === 'dead') {
+      const orbit = elapsedTime * 0.32;
+      const dist = 11.5;
+      _camGoal.set(
+        pPos.x + Math.sin(orbit) * dist,
+        pPos.y + 5.8,
+        pPos.z + Math.cos(orbit) * dist
+      );
+      const camGround = Math.max(WATER_LEVEL, getTerrainHeight(_camGoal.x, _camGoal.z));
+      if (_camGoal.y < camGround + 2.8) _camGoal.y = camGround + 2.8;
+      _lookGoal.copy(pPos);
+      _lookGoal.y += 0.6;
+
+      camera.position.lerp(_camGoal, 1 - Math.exp(-2.8 * dt));
+      _currentLook.lerp(_lookGoal, 1 - Math.exp(-4.5 * dt));
+      camera.fov = THREE.MathUtils.lerp(camera.fov, 52, 1 - Math.exp(-3.5 * dt));
+      camera.updateProjectionMatrix();
+      camera.lookAt(_currentLook);
+      return;
+    }
+
     const speedRatio = THREE.MathUtils.clamp((plane.state.speed - 18) / 34, 0, 1);
-    const chaseDist = 8.4 + speedRatio * 2.2 + (plane.state.isBoosting ? 1.15 : 0) + tailwindBoost * 1.1;
+    const chaseDist = 8.4 + speedRatio * 2.2 + (plane.state.isBoosting ? 1.15 : 0);
     const chaseHeight = 2.95 - plane.state.pitch * 1.45;
 
     _camGoal.copy(pPos).addScaledVector(_forward, -chaseDist);
@@ -262,8 +356,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       54.5 +
       speedRatio * 7.8 +
       (plane.state.isBoosting ? 2.6 : 0) +
-      (plane.state.surgeTimer > 0 ? 2.4 : 0) +
-      tailwindBoost * 3.5;
+      (plane.state.surgeTimer > 0 ? 2.4 : 0);
     if (Math.abs(camera.fov - targetFov) > 0.02) {
       camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-4.8 * dt));
       camera.updateProjectionMatrix();
@@ -302,8 +395,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     }
   }
 
-  let pausedNeedsRender = false;
-
   function renderPausedFrame() {
     postProcess.render(scene, camera, {
       chromatic: 0.14,
@@ -331,38 +422,20 @@ export function createGame(canvas, uiCallbacks = {}) {
     hudThrottle += dt;
     chromaticPulse = Math.max(0, chromaticPulse - dt * 1.8);
 
-    if (streakTimer > 0) {
-      streakTimer = Math.max(0, streakTimer - dt);
-      if (streakTimer === 0) streak = 0;
-    }
-
     const input = controls.update(dt);
 
-    // 1. Dynamic Events update
-    const evState = events.update(dt, elapsedTime, plane.state, mode, {
-      onEventStart(def) {
-        chromaticPulse = 0.85;
-        audio.playEventFanfare();
-        if (uiCallbacks.onEventStart) uiCallbacks.onEventStart(def);
-        emitHud(true);
-      },
-      onEventEnd(def) {
-        if (uiCallbacks.onEventEnd) uiCallbacks.onEventEnd(def);
-        emitHud(true);
-      },
-      onStarCollect: handleStarCollect,
-      onLanternCollect: handleLanternCollect,
-      onBubblePop: handleBubblePop,
-    });
-    lastEventState = evState;
+    // 1. Collectibles (Golden Coin Rings + Spiraling Thermals)
+    const thermalStrength = collectibles.update(
+      dt,
+      elapsedTime,
+      plane.state,
+      mode,
+      { onRingCollect: handleRingCollect },
+      flightStats.ringCatchRadius
+    );
 
-    // 2. Collectibles & Thermals update
-    const thermalStrength = collectibles.update(dt, elapsedTime, plane.state, mode, {
-      onRingCollect: handleRingCollect,
-    });
-
-    // 3. Paper Plane physics update
-    plane.update(dt, input, mode, thermalStrength, evState.tailwindBoost);
+    // 2. Paper Plane physics & crash detection
+    plane.update(dt, input, mode, thermalStrength);
 
     if (mode === 'playing') {
       if (plane.state.isBoosting && !lastBoostState) {
@@ -370,44 +443,57 @@ export function createGame(canvas, uiCallbacks = {}) {
         chromaticPulse = Math.max(chromaticPulse, 0.42);
       }
       lastBoostState = plane.state.isBoosting;
-      if (plane.state.justCushioned) {
-        audio.playSoftGust(0.86);
+
+      // Single-run meter counter & live biome milestone unlocks
+      const nextMeters = Math.floor(plane.state.distanceFlown);
+      if (nextMeters !== runMeters) {
+        runMeters = nextMeters;
+
+        const unlockedNow = checkBiomeUnlocksForMeters(runMeters, progress);
+        if (unlockedNow.length > 0) {
+          saveProgress(progress);
+          audio.playMilestoneFanfare();
+          chromaticPulse = 0.95;
+          for (const b of unlockedNow) {
+            runUnlockedBiomes.push(b);
+            if (uiCallbacks.onBiomeUnlocked) uiCallbacks.onBiomeUnlocked(b);
+          }
+          emitProgress();
+          emitHud(true);
+        }
+
+        if (
+          !runBestNotified &&
+          initialBestBeforeRun >= 150 &&
+          runMeters > initialBestBeforeRun
+        ) {
+          runBestNotified = true;
+          runNewBest = true;
+          if (uiCallbacks.onNewBestMeters) uiCallbacks.onNewBestMeters(runMeters);
+        }
+      }
+
+      if (plane.state.crashed) {
+        handlePlayerCrash();
       }
     }
 
     checkTreetopBrush(dt);
 
-    // 4. Seamless Biome Detection & Smooth Live Atmosphere Blending
+    // 3. Atmosphere synced cleanly to active biome
     sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
-    if (_biomeWeights.dominant !== activeBiomeId) {
-      biomeDebounce += dt;
-      if (biomeDebounce > 0.75) {
-        biomeDebounce = 0;
-        activeBiomeId = _biomeWeights.dominant;
-        if (mode === 'playing') {
-          audio.playBiomeChord();
-          if (uiCallbacks.onBiomeChange) {
-            uiCallbacks.onBiomeChange(BIOMES[activeBiomeId]);
-          }
-        }
-        emitHud(true);
-      }
-    } else {
-      biomeDebounce = 0;
-    }
-
-    const atmoAlpha = 1 - Math.exp(-2.4 * dt);
-    updateAtmosphereFromWeights(atmosphere, _biomeWeights, atmoAlpha, evState.mood);
+    const atmoAlpha = 1 - Math.exp(-3.2 * dt);
+    updateAtmosphereFromWeights(atmosphere, _biomeWeights, atmoAlpha, null);
     syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
     scene.background.copy(atmosphere.fogColor);
 
-    // 5. Update Sky, Multi-Biome World, Camera & Procedural Audio
+    // 4. Update Sky, World, Camera & Procedural Audio
     sky.update(dt, plane.state.position, atmosphere);
     world.update(elapsedTime, plane.state.position, atmosphere);
-    updateCamera(dt, evState.tailwindBoost);
-    audio.update(dt, plane.state, mode, thermalStrength, evState.tailwindBoost);
+    updateCamera(dt);
+    audio.update(dt, plane.state, mode, thermalStrength);
 
-    // 6. Compute Reactive Comic Post-Process Effects (anime speed-lines + riso chromatic burst)
+    // 5. Reactive Comic Post-Process Effects
     const speedNorm = THREE.MathUtils.clamp((plane.state.speed - 32) / 20, 0, 1);
     const targetSpeedLines =
       mode === 'playing'
@@ -415,17 +501,13 @@ export function createGame(canvas, uiCallbacks = {}) {
             1.0,
             speedNorm * 0.52 +
               (plane.state.isBoosting ? 0.36 : 0) +
-              (plane.state.surgeTimer > 0 ? 0.28 : 0) +
-              evState.speedLineBoost
+              (plane.state.surgeTimer > 0 ? 0.28 : 0)
           )
         : 0.0;
     speedLinesSmooth += (targetSpeedLines - speedLinesSmooth) * (1 - Math.exp(-7.0 * dt));
 
     const chromaticAmt =
-      0.12 +
-      chromaticPulse * 0.58 +
-      (plane.state.isBoosting ? 0.18 : 0) +
-      evState.chromaticBoost;
+      0.12 + chromaticPulse * 0.58 + (plane.state.isBoosting ? 0.18 : 0);
 
     postProcess.render(scene, camera, {
       chromatic: chromaticAmt,
@@ -437,21 +519,69 @@ export function createGame(canvas, uiCallbacks = {}) {
     emitHud(false);
   }
 
-  function startFlight({ muted = false } = {}) {
-    audio.setMuted(muted);
-    if (!muted) {
+  function applyBiomeToWorld(biomeId, isRunStart) {
+    const b = BIOMES[biomeId] || BIOMES.cobalt;
+    activeBiomeId = b.id;
+    setLockedBiome(b.id);
+
+    plane.resetForBiome(b.anchorX, b.anchorZ, isRunStart);
+    sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
+    updateAtmosphereFromWeights(atmosphere, _biomeWeights, 1.0, null);
+    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
+    scene.background.copy(atmosphere.fogColor);
+
+    world.forceRebuild(plane.state.position);
+    collectibles.resetCollected();
+    if (isRunStart) {
+      collectibles.setRunStarterRings(
+        plane.state.position.x,
+        plane.state.position.y,
+        plane.state.position.z
+      );
+    }
+    cameraInitialized = false;
+  }
+
+  function resetRunCounters() {
+    runCoins = 0;
+    runRings = 0;
+    runMeters = 0;
+    runStreak = 0;
+    runNewBest = false;
+    runUnlockedBiomes = [];
+    runCrashSurface = 'ground';
+    adDoubled = false;
+    runBestNotified = false;
+    initialBestBeforeRun = progress.bestMeters;
+    lastBoostState = false;
+  }
+
+  function startFlight({ muted } = {}) {
+    if (typeof muted === 'boolean') {
+      audio.setMuted(muted);
+    }
+    if (!audio.isMuted()) {
       audio.init();
       audio.playSoftGust(1.08);
     }
+
+    flightStats = computeFlightStats(progress);
+    plane.setFlightStats(flightStats);
+    resetRunCounters();
+    applyBiomeToWorld(progress.selectedBiome, true);
+
     mode = 'playing';
-    chimes = 0;
-    streak = 0;
-    streakTimer = 0;
     controls.input.hasUserMoved = false;
     controls.setEnabled(true);
     chromaticPulse = 0.6;
+    lastTimestamp = performance.now();
+
     emitHud(true);
     if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
+  }
+
+  function restartRun() {
+    startFlight();
   }
 
   function pauseGame() {
@@ -475,76 +605,104 @@ export function createGame(canvas, uiCallbacks = {}) {
     if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
   }
 
-  function returnToTitle() {
-    mode = 'title';
-    chimes = 0;
-    streak = 0;
-    streakTimer = 0;
+  function returnToHome() {
+    mode = 'home';
+    resetRunCounters();
     controls.setEnabled(false);
-    events.clearEvent();
-    collectibles.resetCollected();
-    plane.resetToValley();
-    activeBiomeId = 'cobalt';
-    world.forceRebuild(plane.state.position);
-    cameraInitialized = false;
+    applyBiomeToWorld(progress.selectedBiome, false);
+    emitProgress();
     emitHud(true);
     if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
   }
 
-  function warpToBiome(biomeId) {
-    const b = BIOMES[biomeId];
-    if (!b) return;
+  function selectBiome(biomeId) {
+    if (!BIOMES[biomeId]) return { ok: false, reason: 'invalid' };
+    if (!isBiomeUnlocked(progress, biomeId)) {
+      return { ok: false, reason: 'locked', requiredMeters: BIOMES[biomeId].unlockMeters };
+    }
+    progress.selectedBiome = biomeId;
+    saveProgress(progress);
+
     audio.init();
     audio.playBiomeChord();
-    plane.teleportTo(b.anchorX, b.anchorZ, 0);
-    activeBiomeId = biomeId;
-    sampleBiomeWeights(b.anchorX, b.anchorZ, _biomeWeights);
-    updateAtmosphereFromWeights(atmosphere, _biomeWeights, 1.0, null);
-    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
-    world.forceRebuild(plane.state.position);
-    collectibles.resetCollected();
-    cameraInitialized = false;
-    chromaticPulse = 0.85;
-    if (mode === 'paused') {
-      mode = 'playing';
-      controls.setEnabled(true);
-      if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
-    }
-    if (uiCallbacks.onBiomeChange) uiCallbacks.onBiomeChange(b);
+    applyBiomeToWorld(biomeId, false);
+    chromaticPulse = 0.6;
+
+    emitProgress();
     emitHud(true);
+    return { ok: true, biome: BIOMES[biomeId] };
   }
 
-  function triggerNextEvent() {
+  function buyUpgrade(upgradeId) {
+    const def = UPGRADES[upgradeId];
+    if (!def) return { ok: false, reason: 'invalid' };
+    const currentLevel = progress.upgrades[upgradeId] || 0;
+    const cost = getUpgradeCost(upgradeId, currentLevel);
+    if (cost === null) return { ok: false, reason: 'maxed' };
+    if (progress.coins < cost) return { ok: false, reason: 'coins', cost };
+
+    progress.coins -= cost;
+    progress.upgrades[upgradeId] = currentLevel + 1;
+    saveProgress(progress);
+
+    flightStats = computeFlightStats(progress);
+    plane.setFlightStats(flightStats);
     audio.init();
-    const def = events.triggerNextEvent(plane.state, (started) => {
-      chromaticPulse = 0.9;
-      audio.playEventFanfare();
-      if (uiCallbacks.onEventStart) uiCallbacks.onEventStart(started);
-      emitHud(true);
-    });
-    if (mode === 'paused') {
-      mode = 'playing';
-      controls.setEnabled(true);
-      if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
-    }
-    return def;
+    audio.playShopBuy();
+
+    emitProgress();
+    emitHud(true);
+    return { ok: true, upgradeId, level: progress.upgrades[upgradeId], cost };
   }
 
-  function triggerEventById(id) {
-    if (!EVENT_DEFS[id]) return null;
-    audio.init();
-    const def = events.startEvent(id, plane.state, (started) => {
-      chromaticPulse = 0.9;
-      audio.playEventFanfare();
-      if (uiCallbacks.onEventStart) uiCallbacks.onEventStart(started);
-      emitHud(true);
-    });
-    if (mode === 'paused') {
-      mode = 'playing';
-      controls.setEnabled(true);
-      if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
+  function buyOrEquipPlane(planeId) {
+    const def = PLANES[planeId];
+    if (!def) return { ok: false, reason: 'invalid' };
+    const owned = progress.ownedPlanes.includes(planeId);
+
+    if (!owned) {
+      if (progress.coins < def.cost) {
+        return { ok: false, reason: 'coins', cost: def.cost };
+      }
+      progress.coins -= def.cost;
+      progress.ownedPlanes.push(planeId);
     }
-    return def;
+
+    progress.equippedPlane = planeId;
+    saveProgress(progress);
+
+    flightStats = computeFlightStats(progress);
+    plane.setFlightStats(flightStats);
+    plane.setPlaneDef(def);
+
+    audio.init();
+    if (owned) audio.playUiPop();
+    else audio.playShopBuy();
+
+    chromaticPulse = 0.55;
+    emitProgress();
+    emitHud(true);
+    return { ok: true, action: owned ? 'equipped' : 'bought', plane: def };
+  }
+
+  function claimAdDoubleCoins() {
+    if (mode !== 'dead') return { ok: false, reason: 'not_dead' };
+    if (adDoubled) return { ok: false, reason: 'already_claimed' };
+    if (runCoins <= 0) return { ok: false, reason: 'zero_coins' };
+
+    const bonus = runCoins;
+    runCoins += bonus;
+    progress.coins += bonus;
+    adDoubled = true;
+    saveProgress(progress);
+
+    audio.init();
+    audio.playAdDoubleFanfare();
+    chromaticPulse = 0.9;
+
+    emitProgress();
+    emitHud(true);
+    return { ok: true, bonus, totalRunCoins: runCoins, summary: getRunSummary() };
   }
 
   function toggleMute() {
@@ -604,10 +762,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   // Initial synchronous frame-0 setup so frame 1 is fully built
-  sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
-  updateAtmosphereFromWeights(atmosphere, _biomeWeights, 1.0, null);
-  syncSharedCelUniforms(sharedUniforms, atmosphere, 0);
-  world.update(0, plane.state.position, atmosphere);
+  applyBiomeToWorld(activeBiomeId, false);
   sky.update(0, plane.state.position, atmosphere);
   rafId = requestAnimationFrame(frame);
 
@@ -617,7 +772,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     document.removeEventListener('visibilitychange', onVisibilityChange);
     controls.dispose();
     audio.dispose();
-    events.dispose();
     collectibles.dispose();
     plane.dispose();
     world.dispose();
@@ -628,12 +782,14 @@ export function createGame(canvas, uiCallbacks = {}) {
 
   return {
     startFlight,
+    restartRun,
     pauseGame,
     resumeGame,
-    returnToTitle,
-    warpToBiome,
-    triggerNextEvent,
-    triggerEventById,
+    returnToHome,
+    selectBiome,
+    buyUpgrade,
+    buyOrEquipPlane,
+    claimAdDoubleCoins,
     toggleMute,
     setInvertPitch,
     setMouseFollow,
@@ -643,9 +799,13 @@ export function createGame(canvas, uiCallbacks = {}) {
     setBoostHeld: controls.setBoostHeld,
     playUiPop: () => audio.playUiPop(),
     getPrefs: () => ({ ...prefs }),
+    getProgress: cloneProgress,
+    getRunSummary,
     getMode: () => mode,
     getBiome: () => BIOMES[activeBiomeId],
     getBiomeList: () => BIOME_ORDER.map((id) => BIOMES[id]),
+    getUpgradeList: () => UPGRADE_ORDER.map((id) => UPGRADES[id]),
+    getPlaneList: () => PLANE_ORDER.map((id) => PLANES[id]),
     isMuted: () => audio.isMuted(),
     dispose,
   };

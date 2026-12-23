@@ -3,68 +3,108 @@ import '@fontsource/manrope/800.css';
 import '@fontsource/ibm-plex-mono/700.css';
 import './style.css';
 import { createGame } from './game/game.js';
+import { getUpgradeCost } from './game/progression.js';
 
 const canvas = document.getElementById('game-canvas');
-const titleOverlay = document.getElementById('title-overlay');
-const startBtn = document.getElementById('start-btn');
-const startMutedBtn = document.getElementById('start-muted-btn');
-const titleSoundBadge = document.getElementById('title-sound-badge');
-const titleSoundOn = document.getElementById('title-sound-on');
-const titleSoundOff = document.getElementById('title-sound-off');
 
+// Transition & pilot-free on-screen text bubble
 const comicWipe = document.getElementById('comic-wipe');
 const comicWipeText = document.getElementById('comic-wipe-text');
+const speechToast = document.getElementById('speech-toast');
+const speechSpeaker = document.getElementById('speech-speaker');
+const speechText = document.getElementById('speech-text');
+
+// Top bar & flight HUD
+const flightHudLeft = document.getElementById('flight-hud-left');
+const homeTopStats = document.getElementById('home-top-stats');
+const homeCoinBank = document.getElementById('home-coin-bank');
+const homeBestMeters = document.getElementById('home-best-meters');
 
 const menuBtn = document.getElementById('menu-btn');
 const menuIconBars = document.getElementById('menu-icon-bars');
 const menuIconClose = document.getElementById('menu-icon-close');
 
 const hudScore = document.getElementById('hud-score');
-const chimeCountEl = document.getElementById('chime-count');
-const streakBadge = document.getElementById('streak-badge');
-const streakText = document.getElementById('streak-text');
-const streakFill = document.getElementById('streak-fill');
+const runCoinCountEl = document.getElementById('run-coin-count');
+const coinRateTagEl = document.getElementById('coin-rate-tag');
+
+const runMetersVal = document.getElementById('run-meters-val');
+const meterGoalLbl = document.getElementById('meter-goal-lbl');
+const meterFill = document.getElementById('meter-fill');
 
 const biomePill = document.getElementById('biome-pill');
 const biomeCodeEl = document.getElementById('biome-code');
 const biomeNameEl = document.getElementById('biome-name');
 
-const eventBtn = document.getElementById('event-btn');
-const eventPillCode = document.getElementById('event-pill-code');
-const eventPillLabel = document.getElementById('event-pill-label');
-const eventPillFill = document.getElementById('event-pill-fill');
-
 const soundBtn = document.getElementById('sound-btn');
 const soundIconOn = document.getElementById('sound-icon-on');
 const soundIconOff = document.getElementById('sound-icon-off');
 
-const speechToast = document.getElementById('speech-toast');
-const speechSpeaker = document.getElementById('speech-speaker');
-const speechText = document.getElementById('speech-text');
-
 const hudBottom = document.getElementById('hud-bottom');
 const hudSpd = document.getElementById('hud-spd');
 const hudAlt = document.getElementById('hud-alt');
+const hudAltWrap = document.getElementById('hud-alt-wrap');
 const breezeFill = document.getElementById('breeze-fill');
 const touchBoostBtn = document.getElementById('touch-boost-btn');
-
 const dragIndicator = document.getElementById('drag-indicator');
 const dragKnob = document.getElementById('drag-knob');
 
+// Home Menu
+const homeOverlay = document.getElementById('home-overlay');
+const startBtn = document.getElementById('start-btn');
+const openShopBtn = document.getElementById('open-shop-btn');
+const homeShopDot = document.getElementById('home-shop-dot');
+const homePlanePill = document.getElementById('home-plane-pill');
+const homePlaneName = document.getElementById('home-plane-name');
+const homeBiomeGrid = document.getElementById('home-biome-grid');
+const homeNextMilestone = document.getElementById('home-next-milestone');
+
+// Shop Modal
+const shopOverlay = document.getElementById('shop-overlay');
+const shopCoinBank = document.getElementById('shop-coin-bank');
+const closeShopBtn = document.getElementById('close-shop-btn');
+const shopTabs = document.querySelectorAll('.shop-tab[data-shop-tab]');
+const shopPanelUpgrades = document.getElementById('shop-panel-upgrades');
+const shopPanelPlanes = document.getElementById('shop-panel-planes');
+const shopUpgradesList = document.getElementById('shop-upgrades-list');
+const shopPlanesGrid = document.getElementById('shop-planes-grid');
+
+// Death Menu
+const deathOverlay = document.getElementById('death-overlay');
+const deathBiomeBadge = document.getElementById('death-biome-badge');
+const deathHeading = document.getElementById('death-heading');
+const deathNewBest = document.getElementById('death-new-best');
+const deathCoinsHero = document.querySelector('.death-coins-hero');
+const deathRunCoins = document.getElementById('death-run-coins');
+const deathBankTotal = document.getElementById('death-bank-total');
+const deathMeters = document.getElementById('death-meters');
+const deathBestMeters = document.getElementById('death-best-meters');
+const deathRings = document.getElementById('death-rings');
+const deathUnlockBanner = document.getElementById('death-unlock-banner');
+const deathMilestoneBox = document.getElementById('death-milestone-box');
+const deathMilestoneLabel = document.getElementById('death-milestone-label');
+const deathMilestoneProgress = document.getElementById('death-milestone-progress');
+const deathMilestoneFill = document.getElementById('death-milestone-fill');
+const adDoubleBtn = document.getElementById('ad-double-btn');
+const adDoubleLabel = document.getElementById('ad-double-label');
+const deathRetryBtn = document.getElementById('death-retry-btn');
+const deathShopBtn = document.getElementById('death-shop-btn');
+const deathShopDot = document.getElementById('death-shop-dot');
+const deathHomeBtn = document.getElementById('death-home-btn');
+
+// Pause Menu
 const pauseOverlay = document.getElementById('pause-overlay');
 const pauseBiomeBadge = document.getElementById('pause-biome-badge');
-const statChimes = document.getElementById('stat-chimes');
+const statCoins = document.getElementById('stat-coins');
+const statMeters = document.getElementById('stat-meters');
 const statBest = document.getElementById('stat-best');
-const statDistance = document.getElementById('stat-distance');
-const biomeNavButtons = document.querySelectorAll('.mesq-pill[data-biome]');
-const eventChipButtons = document.querySelectorAll('.event-chip[data-event]');
-
 const toggleComic = document.getElementById('toggle-comic');
 const toggleHalftone = document.getElementById('toggle-halftone');
 const toggleInvert = document.getElementById('toggle-invert');
 const toggleMouse = document.getElementById('toggle-mouse');
 const toggleQuality = document.getElementById('toggle-quality');
 const resumeBtn = document.getElementById('resume-btn');
+const pauseRetryBtn = document.getElementById('pause-retry-btn');
 const restartBtn = document.getElementById('restart-btn');
 
 const isTouchDevice =
@@ -73,7 +113,13 @@ const isTouchDevice =
 let scorePopTimer = null;
 let speechTimer = null;
 let wipeTimer = null;
-let startPrefMuted = false;
+let adSimTimer = null;
+let activeShopTab = 'upgrades';
+let shopReturnTarget = 'home'; // 'home' | 'dead'
+
+function formatMeters(m) {
+  return `${Math.max(0, Math.floor(m)).toLocaleString('en-US')}m`;
+}
 
 function triggerComicWipe(label) {
   comicWipeText.textContent = label;
@@ -84,8 +130,8 @@ function triggerComicWipe(label) {
   wipeTimer = setTimeout(() => comicWipe.classList.remove('active'), 760);
 }
 
-function showSpeech(speaker, message, durationMs = 5400) {
-  speechSpeaker.textContent = speaker;
+function showTextBubble(tag, message, durationMs = 4600) {
+  speechSpeaker.textContent = tag;
   speechText.textContent = message;
   speechToast.classList.remove('hidden');
   speechToast.style.animation = 'none';
@@ -101,44 +147,325 @@ function syncSoundIcons(muted) {
   soundBtn.setAttribute('aria-pressed', String(muted));
   soundIconOn.classList.toggle('hidden', muted);
   soundIconOff.classList.toggle('hidden', !muted);
-  titleSoundOn.classList.toggle('hidden', muted);
-  titleSoundOff.classList.toggle('hidden', !muted);
 }
 
-function syncBiomeUI(biome) {
+function buildPlanePreviewSvg(plane) {
+  const c = plane.colors;
+  if (plane.shape === 'dart') {
+    return `
+      <svg viewBox="0 0 88 54" width="76" height="46" fill="none" aria-hidden="true">
+        <path d="M78 14L10 27L34 34L78 14Z" fill="${c.wing}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M78 14L34 34L39 46L78 14Z" fill="${c.keel}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M78 14L44 37L62 41L78 14Z" fill="${c.leftStripe}" stroke="${c.ink}" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M78 14L57 22L63 24L78 14Z" fill="${c.nose}"/>
+      </svg>`;
+  }
+  if (plane.shape === 'glider') {
+    return `
+      <svg viewBox="0 0 88 54" width="76" height="46" fill="none" aria-hidden="true">
+        <path d="M72 13L6 25L32 34L72 13Z" fill="${c.wing}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M72 13L32 34L37 47L72 13Z" fill="${c.keel}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M72 13L45 38L74 44L72 13Z" fill="${c.rightStripe}" stroke="${c.ink}" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M16 23L6 15L10 25Z" fill="${c.leftStripe}" stroke="${c.ink}" stroke-width="2" stroke-linejoin="round"/>
+      </svg>`;
+  }
+  if (plane.shape === 'nova') {
+    return `
+      <svg viewBox="0 0 88 54" width="76" height="46" fill="none" aria-hidden="true">
+        <path d="M76 12L10 25L34 33L76 12Z" fill="${c.wing}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M76 12L34 33L40 46L76 12Z" fill="${c.keel}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M76 12L46 37L66 43L76 12Z" fill="${c.rightStripe}" stroke="${c.ink}" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M36 22L28 10L44 20Z" fill="${c.leftStripe}" stroke="${c.ink}" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M76 12L58 19L63 22L76 12Z" fill="${c.nose}"/>
+      </svg>`;
+  }
+  return `
+    <svg viewBox="0 0 88 54" width="76" height="46" fill="none" aria-hidden="true">
+      <path d="M74 12L12 26L34 33L74 12Z" fill="${c.wing}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
+      <path d="M74 12L34 33L40 46L74 12Z" fill="${c.rightStripe}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
+      <path d="M74 12L48 36L62 41L74 12Z" fill="${c.leftStripe}" stroke="${c.ink}" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M74 12L58 20L63 23L74 12Z" fill="${c.nose}"/>
+    </svg>`;
+}
+
+function renderBiomeGrid(progress) {
+  const biomes = game.getBiomeList();
+  homeBiomeGrid.innerHTML = '';
+
+  biomes.forEach((b) => {
+    const unlocked = progress.unlockedBiomes.includes(b.id);
+    const active = progress.selectedBiome === b.id;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `biome-card${active ? ' active' : ''}${unlocked ? '' : ' is-locked'}`;
+    btn.dataset.biome = b.id;
+
+    const ratio = b.unlockMeters > 0 ? Math.min(1, progress.bestMeters / b.unlockMeters) : 1;
+    const statusHtml = unlocked
+      ? `<span class="biome-card-status">${active ? 'SELECTED' : 'UNLOCKED'}</span>`
+      : `<span class="biome-card-status">LOCKED · REACH ${formatMeters(b.unlockMeters)}</span>
+         <div class="biome-lock-bar"><span class="biome-lock-fill" style="width:${Math.round(ratio * 100)}%"></span></div>`;
+
+    btn.innerHTML = `
+      <div class="biome-card-top">
+        <span class="biome-card-num">${b.code}</span>
+        <span class="biome-coin-badge">+${b.coinValue} COIN${b.coinValue > 1 ? 'S' : ''}</span>
+      </div>
+      <div class="biome-card-name">${b.name}</div>
+      <div class="biome-card-meta">${statusHtml}</div>
+    `;
+
+    btn.addEventListener('click', () => {
+      const res = game.selectBiome(b.id);
+      if (res.ok) {
+        showTextBubble(
+          `BIOME ${b.code}`,
+          `${b.name} selected — every golden ring grants +${game.getProgress().coinsPerRing} coins!`,
+          3800
+        );
+      } else if (res.reason === 'locked') {
+        game.playUiPop();
+        const remaining = Math.max(0, b.unlockMeters - game.getProgress().bestMeters);
+        showTextBubble(
+          'LOCKED BIOME',
+          `Fly ${formatMeters(b.unlockMeters)} in a single run to unlock ${b.name} (${formatMeters(remaining)} more than your best). Upgrade in Shop!`,
+          4800
+        );
+      }
+    });
+
+    homeBiomeGrid.appendChild(btn);
+  });
+
+  if (progress.nextLockedBiome) {
+    homeNextMilestone.textContent = `NEXT: ${progress.nextLockedBiome.name.split(' ')[0].toUpperCase()} AT ${formatMeters(progress.nextLockedBiome.unlockMeters)}`;
+  } else {
+    homeNextMilestone.textContent = 'ALL 4 BIOMES UNLOCKED!';
+  }
+}
+
+function renderShop(progress) {
+  shopCoinBank.textContent = String(progress.coins);
+
+  // 1. Upgrades tab
+  shopUpgradesList.innerHTML = '';
+  game.getUpgradeList().forEach((u) => {
+    const lvl = progress.upgrades[u.id] || 0;
+    const cost = getUpgradeCost(u.id, lvl);
+    const maxed = cost === null;
+    const canAfford = !maxed && progress.coins >= cost;
+
+    let pipsHtml = '';
+    for (let i = 0; i < u.maxLevel; i++) {
+      pipsHtml += `<span class="level-pip${i < lvl ? ' filled' : ''}"></span>`;
+    }
+
+    const row = document.createElement('div');
+    row.className = 'upgrade-item';
+    row.innerHTML = `
+      <div class="upgrade-info">
+        <div class="upgrade-name-row">
+          <span class="upgrade-name">${u.name}</span>
+          <span class="upgrade-bonus">${u.formatBonus(lvl)}</span>
+        </div>
+        <p class="upgrade-desc">${u.shortDesc}</p>
+        <div class="level-pips" aria-label="Level ${lvl} of ${u.maxLevel}">${pipsHtml}</div>
+      </div>
+      <button type="button" class="shop-buy-btn" ${maxed || !canAfford ? 'disabled' : ''}>
+        ${maxed ? 'MAXED' : `${cost} COINS`}
+      </button>
+    `;
+
+    const buyBtn = row.querySelector('.shop-buy-btn');
+    buyBtn.addEventListener('click', () => {
+      const res = game.buyUpgrade(u.id);
+      if (res.ok) {
+        showTextBubble('UPGRADED!', `${u.name} reached Lv.${res.level} — ${u.formatBonus(res.level)}!`, 3400);
+      }
+    });
+    shopUpgradesList.appendChild(row);
+  });
+
+  // 2. Planes tab
+  shopPlanesGrid.innerHTML = '';
+  game.getPlaneList().forEach((p) => {
+    const owned = progress.ownedPlanes.includes(p.id);
+    const equipped = progress.equippedPlane === p.id;
+    const canAfford = owned || progress.coins >= p.cost;
+
+    const card = document.createElement('div');
+    card.className = `plane-card${equipped ? ' equipped' : ''}`;
+
+    const badgesHtml = p.statBadges
+      .map((b) => `<span class="plane-stat-badge">${b}</span>`)
+      .join('');
+
+    let btnClass = 'shop-buy-btn';
+    let btnLabel = `${p.cost} COINS`;
+    if (equipped) {
+      btnClass += ' is-equipped';
+      btnLabel = 'EQUIPPED';
+    } else if (owned) {
+      btnClass += ' is-equip';
+      btnLabel = 'EQUIP';
+    }
+
+    card.innerHTML = `
+      <div class="plane-preview-box">${buildPlanePreviewSvg(p)}</div>
+      <div class="plane-card-header">
+        <span class="plane-card-name">${p.name}</span>
+      </div>
+      <div class="plane-badges">${badgesHtml}</div>
+      <p class="plane-card-desc">${p.tagline}</p>
+      <button type="button" class="${btnClass}" ${equipped || !canAfford ? 'disabled' : ''}>
+        ${btnLabel}
+      </button>
+    `;
+
+    const actionBtn = card.querySelector('button');
+    actionBtn.addEventListener('click', () => {
+      const res = game.buyOrEquipPlane(p.id);
+      if (res.ok) {
+        const msg =
+          res.action === 'bought'
+            ? `Unlocked & equipped ${p.name}! Take it for a spin!`
+            : `Equipped ${p.name}!`;
+        showTextBubble('HANGAR', msg, 3600);
+      }
+    });
+
+    shopPlanesGrid.appendChild(card);
+  });
+}
+
+function setShopTab(tabName) {
+  activeShopTab = tabName === 'planes' ? 'planes' : 'upgrades';
+  shopTabs.forEach((t) => {
+    const active = t.dataset.shopTab === activeShopTab;
+    t.classList.toggle('active', active);
+    t.setAttribute('aria-selected', String(active));
+  });
+  shopPanelUpgrades.classList.toggle('hidden', activeShopTab !== 'upgrades');
+  shopPanelPlanes.classList.toggle('hidden', activeShopTab !== 'planes');
+}
+
+function openShop(tab = 'upgrades', from = 'home') {
+  shopReturnTarget = from;
+  setShopTab(tab);
+  renderShop(game.getProgress());
+  game.playUiPop();
+  if (from === 'dead') {
+    deathOverlay.classList.add('hidden');
+  }
+  shopOverlay.classList.remove('hidden');
+}
+
+function closeShop() {
+  game.playUiPop();
+  shopOverlay.classList.add('hidden');
+  if (shopReturnTarget === 'dead' && game.getMode() === 'dead') {
+    renderDeathScreen(game.getRunSummary());
+    deathOverlay.classList.remove('hidden');
+  }
+}
+
+function renderDeathScreen(summary) {
+  clearTimeout(adSimTimer);
+  deathBiomeBadge.textContent = `${summary.biome.code} ${summary.biome.name.toUpperCase()}`;
+  deathHeading.textContent = summary.crashSurface === 'water' ? 'SPLASHED!' : 'CRASHED!';
+  deathNewBest.classList.toggle('hidden', !summary.isNewBest);
+
+  deathRunCoins.textContent = String(summary.runCoins);
+  deathBankTotal.textContent = `TOTAL BANK: ${summary.totalCoins} COINS`;
+  deathMeters.textContent = formatMeters(summary.runMeters);
+  deathBestMeters.textContent = formatMeters(summary.bestMeters);
+  deathRings.textContent = String(summary.runRings);
+
+  if (summary.unlockedBiomes.length > 0) {
+    const names = summary.unlockedBiomes
+      .map((b) => `${b.code} ${b.name.toUpperCase()} (+${b.coinValue} COINS/RING)`)
+      .join(' · ');
+    deathUnlockBanner.textContent = `NEW BIOME UNLOCKED: ${names}`;
+    deathUnlockBanner.classList.remove('hidden');
+  } else {
+    deathUnlockBanner.classList.add('hidden');
+  }
+
+  if (summary.nextLockedBiome) {
+    const goal = summary.nextLockedBiome.unlockMeters;
+    const pct = Math.min(100, Math.round((summary.bestMeters / goal) * 100));
+    deathMilestoneLabel.textContent = `NEXT: ${summary.nextLockedBiome.name.toUpperCase()}`;
+    deathMilestoneProgress.textContent = `${formatMeters(summary.bestMeters)} / ${formatMeters(goal)}`;
+    deathMilestoneFill.style.width = `${pct}%`;
+    deathMilestoneBox.classList.remove('hidden');
+  } else {
+    deathMilestoneBox.classList.add('hidden');
+  }
+
+  deathShopDot.classList.toggle('hidden', !summary.canAffordShop);
+
+  // Configure Placeholder Watch Ad 2x Coins button
+  adDoubleBtn.classList.remove('is-claimed');
+  if (summary.adDoubled) {
+    adDoubleBtn.disabled = true;
+    adDoubleBtn.classList.add('is-claimed');
+    adDoubleLabel.textContent = '2× COINS CLAIMED!';
+  } else if (summary.runCoins <= 0) {
+    adDoubleBtn.disabled = true;
+    adDoubleLabel.textContent = 'PASS RINGS TO UNLOCK 2× AD';
+  } else {
+    adDoubleBtn.disabled = false;
+    adDoubleLabel.textContent = `WATCH AD · 2× COINS (+${summary.runCoins})`;
+  }
+}
+
+function syncProgressUI(progress) {
+  homeCoinBank.textContent = String(progress.coins);
+  homeBestMeters.textContent = formatMeters(progress.bestMeters);
+  homeShopDot.classList.toggle('hidden', !progress.canAffordShop);
+  deathShopDot.classList.toggle('hidden', !progress.canAffordShop);
+
+  const equipped = game.getPlaneList().find((p) => p.id === progress.equippedPlane);
+  if (equipped) homePlaneName.textContent = equipped.name;
+
+  renderBiomeGrid(progress);
+  if (!shopOverlay.classList.contains('hidden')) {
+    renderShop(progress);
+  }
+}
+
+function syncBiomeHeader(biome) {
   if (!biome) return;
   biomeCodeEl.textContent = biome.code;
   biomeNameEl.textContent = biome.name.toUpperCase();
   pauseBiomeBadge.textContent = `${biome.code} ${biome.name.split(' ')[0].toUpperCase()}`;
-  biomeNavButtons.forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.biome === biome.id);
-  });
 }
 
 function syncModeUI(mode) {
-  if (mode === 'title') {
-    titleOverlay.classList.remove('hidden', 'is-hiding');
-    menuBtn.classList.add('hidden');
-    hudScore.classList.add('hidden');
+  if (mode === 'home') {
+    homeOverlay.classList.remove('hidden', 'is-hiding');
+    homeTopStats.classList.remove('hidden');
+    flightHudLeft.classList.add('hidden');
     biomePill.classList.add('hidden');
-    eventBtn.classList.add('hidden');
     hudBottom.classList.add('hidden');
     touchBoostBtn.classList.add('hidden');
     pauseOverlay.classList.add('hidden');
-    speechToast.classList.add('hidden');
+    deathOverlay.classList.add('hidden');
     menuIconBars.classList.remove('hidden');
     menuIconClose.classList.add('hidden');
+    syncProgressUI(game.getProgress());
   } else if (mode === 'playing') {
-    titleOverlay.classList.add('is-hiding');
+    homeOverlay.classList.add('is-hiding');
     setTimeout(() => {
-      if (game.getMode() !== 'title') titleOverlay.classList.add('hidden');
-    }, 450);
-    menuBtn.classList.remove('hidden');
-    hudScore.classList.remove('hidden');
-    biomePill.classList.remove('hidden');
-    eventBtn.classList.remove('hidden');
-    hudBottom.classList.remove('hidden');
+      if (game.getMode() !== 'home') homeOverlay.classList.add('hidden');
+    }, 380);
+    shopOverlay.classList.add('hidden');
+    deathOverlay.classList.add('hidden');
     pauseOverlay.classList.add('hidden');
+    homeTopStats.classList.add('hidden');
+    flightHudLeft.classList.remove('hidden');
+    biomePill.classList.remove('hidden');
+    hudBottom.classList.remove('hidden');
     menuIconBars.classList.remove('hidden');
     menuIconClose.classList.add('hidden');
     if (isTouchDevice) touchBoostBtn.classList.remove('hidden');
@@ -147,6 +474,16 @@ function syncModeUI(mode) {
     touchBoostBtn.classList.add('hidden');
     menuIconBars.classList.add('hidden');
     menuIconClose.classList.remove('hidden');
+  } else if (mode === 'dead') {
+    homeOverlay.classList.add('hidden');
+    pauseOverlay.classList.add('hidden');
+    shopOverlay.classList.add('hidden');
+    hudBottom.classList.add('hidden');
+    touchBoostBtn.classList.add('hidden');
+    flightHudLeft.classList.add('hidden');
+    biomePill.classList.add('hidden');
+    homeTopStats.classList.remove('hidden');
+    deathOverlay.classList.remove('hidden');
   }
 }
 
@@ -155,61 +492,60 @@ const game = createGame(canvas, {
     syncModeUI(mode);
   },
 
-  onScorePop(_chimes, streak) {
+  onProgressChange(progress) {
+    syncProgressUI(progress);
+  },
+
+  onCoinCollect() {
     hudScore.classList.remove('pop');
     void hudScore.offsetWidth;
     hudScore.classList.add('pop');
     clearTimeout(scorePopTimer);
     scorePopTimer = setTimeout(() => hudScore.classList.remove('pop'), 260);
-    if (streak === 5) {
-      showSpeech('FLOW ×5', 'Unstoppable paper-plane rhythm! Keep riding the breeze!', 3800);
-    }
   },
 
-  onBiomeChange(biome) {
-    syncBiomeUI(biome);
-    showSpeech(`BIOME ${biome.code}`, `${biome.name} — ${biome.subtitle}`, 5200);
+  onBiomeUnlocked(biome) {
+    showTextBubble(
+      `MILESTONE ${formatMeters(biome.unlockMeters)}!`,
+      `${biome.name} unlocked! Select it in the Home Menu for +${biome.coinValue} coins per ring!`,
+      5800
+    );
   },
 
-  onEventStart(ev) {
-    showSpeech(ev.speaker, ev.message, 6200);
+  onNewBestMeters(meters) {
+    showTextBubble('NEW RECORD!', `Passed your best flight at ${formatMeters(meters)} — keep gliding!`, 3600);
   },
 
-  onEventEnd(ev) {
-    showSpeech('SKY LOG', `${ev.name} drifted away. Clear skies ahead!`, 3400);
+  onPlayerDied(summary) {
+    renderDeathScreen(summary);
   },
 
   onHudUpdate(data) {
-    chimeCountEl.textContent = String(data.chimes);
-    statChimes.textContent = String(data.chimes);
-    statBest.textContent = String(data.bestChimes);
-    statDistance.textContent = `${data.distanceKm}km`;
+    runCoinCountEl.textContent = String(data.runCoins);
+    coinRateTagEl.textContent = `+${data.coinsPerRing}`;
+    runMetersVal.textContent = formatMeters(data.runMeters);
+
+    statCoins.textContent = String(data.runCoins);
+    statMeters.textContent = formatMeters(data.runMeters);
+    statBest.textContent = formatMeters(data.bestMeters);
+
+    if (data.nextLockedBiome) {
+      const goal = data.nextLockedBiome.unlockMeters;
+      const ratio = Math.min(1, data.runMeters / goal);
+      meterGoalLbl.textContent = `→ ${formatMeters(goal)} ${data.nextLockedBiome.name.split(' ')[0].toUpperCase()}`;
+      meterFill.style.transform = `scaleX(${ratio.toFixed(3)})`;
+    } else {
+      meterGoalLbl.textContent = `BEST ${formatMeters(data.bestMeters)}`;
+      const ratio = data.bestMeters > 0 ? Math.min(1, data.runMeters / data.bestMeters) : 1;
+      meterFill.style.transform = `scaleX(${ratio.toFixed(3)})`;
+    }
 
     hudSpd.textContent = String(data.speed);
     hudAlt.textContent = `${data.altitude}m`;
+    hudAltWrap.classList.toggle('is-low-alt', data.mode === 'playing' && data.altitude <= 5);
     breezeFill.style.transform = `scaleX(${Math.max(0.03, data.breeze).toFixed(3)})`;
 
-    if (data.streak >= 2) {
-      streakBadge.classList.remove('hidden');
-      streakText.textContent = `×${data.streak}`;
-      streakFill.style.transform = `scaleX(${data.streakRatio.toFixed(3)})`;
-    } else {
-      streakBadge.classList.add('hidden');
-    }
-
-    syncBiomeUI(data.biome);
-
-    if (data.event) {
-      eventBtn.classList.add('is-live');
-      eventPillCode.textContent = data.event.code;
-      eventPillLabel.textContent = `${data.event.name.toUpperCase()} · ${data.eventRemaining}s`;
-      eventPillFill.style.transform = `scaleX(${data.eventProgress.toFixed(3)})`;
-    } else {
-      eventBtn.classList.remove('is-live');
-      eventPillCode.textContent = 'EV';
-      eventPillLabel.textContent = 'EVENT (E)';
-      eventPillFill.style.transform = 'scaleX(0)';
-    }
+    syncBiomeHeader(data.biome);
 
     if (data.drag && data.drag.active && data.mode === 'playing') {
       dragIndicator.classList.add('active');
@@ -224,40 +560,90 @@ const game = createGame(canvas, {
   },
 });
 
-// Hydrate saved preferences
+// Hydrate initial preferences & UI
 const initialPrefs = game.getPrefs();
 toggleComic.checked = initialPrefs.comicShaders;
 toggleHalftone.checked = initialPrefs.halftone;
 toggleInvert.checked = initialPrefs.invertPitch;
 toggleMouse.checked = initialPrefs.mouseFollow;
 toggleQuality.checked = initialPrefs.quality === 'crisp';
-syncBiomeUI(game.getBiome());
+syncBiomeHeader(game.getBiome());
+syncProgressUI(game.getProgress());
 syncModeUI(game.getMode());
 
-function launchGame(muted = false) {
-  triggerComicWipe('TAKING FLIGHT!');
-  game.startFlight({ muted });
-  syncSoundIcons(muted);
+function launchRun() {
+  const b = game.getBiome();
+  const prog = game.getProgress();
+  triggerComicWipe(`${b.code} ${b.name.toUpperCase()}`);
+  game.startFlight();
   setTimeout(() => {
-    showSpeech(
-      'PILOT',
-      'Glide through golden rings, explore 4 biomes, or tap E to trigger a sky event!',
-      5600
+    if (game.getMode() !== 'playing') return;
+    const goalText = prog.nextLockedBiome
+      ? `Reach ${formatMeters(prog.nextLockedBiome.unlockMeters)} to unlock ${prog.nextLockedBiome.name}!`
+      : 'Collect golden rings and ride thermals to set a new distance record!';
+    showTextBubble(
+      `+${prog.coinsPerRing} COIN${prog.coinsPerRing > 1 ? 'S' : ''} / RING`,
+      `Glide through golden circles & thermals — watch the ground! ${goalText}`,
+      5000
     );
-  }, 550);
+  }, 520);
 }
 
-startBtn.addEventListener('click', () => launchGame(startPrefMuted));
-startMutedBtn.addEventListener('click', () => launchGame(true));
-
-titleSoundBadge.addEventListener('click', () => {
-  startPrefMuted = !startPrefMuted;
-  syncSoundIcons(startPrefMuted);
+// Home Menu events
+startBtn.addEventListener('click', launchRun);
+openShopBtn.addEventListener('click', () => openShop('upgrades', 'home'));
+homePlanePill.addEventListener('click', () => openShop('planes', 'home'));
+closeShopBtn.addEventListener('click', closeShop);
+shopOverlay.addEventListener('click', (e) => {
+  if (e.target === shopOverlay) closeShop();
 });
 
+shopTabs.forEach((tab) => {
+  tab.addEventListener('click', () => {
+    game.playUiPop();
+    setShopTab(tab.dataset.shopTab);
+  });
+});
+
+// Death Menu events
+adDoubleBtn.addEventListener('click', () => {
+  if (adDoubleBtn.disabled) return;
+  game.playUiPop();
+  adDoubleBtn.disabled = true;
+  adDoubleLabel.textContent = 'SIMULATING AD...';
+
+  adSimTimer = setTimeout(() => {
+    const res = game.claimAdDoubleCoins();
+    if (res.ok) {
+      renderDeathScreen(res.summary);
+      deathCoinsHero.classList.remove('pop');
+      void deathCoinsHero.offsetWidth;
+      deathCoinsHero.classList.add('pop');
+      setTimeout(() => deathCoinsHero.classList.remove('pop'), 350);
+      showTextBubble('2× REWARD!', `Doubled your run coins (+${res.bonus} bonus coins added to your bank)!`, 4200);
+    }
+  }, 650);
+});
+
+deathRetryBtn.addEventListener('click', () => {
+  clearTimeout(adSimTimer);
+  launchRun();
+});
+
+deathShopBtn.addEventListener('click', () => {
+  clearTimeout(adSimTimer);
+  openShop('upgrades', 'dead');
+});
+
+deathHomeBtn.addEventListener('click', () => {
+  clearTimeout(adSimTimer);
+  triggerComicWipe('HOME');
+  game.returnToHome();
+});
+
+// Top bar, pause & settings events
 soundBtn.addEventListener('click', () => {
   const muted = game.toggleMute();
-  startPrefMuted = muted;
   syncSoundIcons(muted);
 });
 
@@ -266,41 +652,15 @@ menuBtn.addEventListener('click', () => {
   else if (game.getMode() === 'paused') game.resumeGame();
 });
 
-biomePill.addEventListener('click', () => {
-  if (game.getMode() === 'playing') game.pauseGame();
-});
-
-eventBtn.addEventListener('click', () => {
-  if (game.getMode() === 'playing') {
-    game.triggerNextEvent();
-  }
-});
-
 speechToast.addEventListener('click', () => {
   speechToast.classList.add('hidden');
 });
 
-biomeNavButtons.forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const id = btn.dataset.biome;
-    const label = btn.textContent.trim().toUpperCase();
-    triggerComicWipe(label);
-    game.warpToBiome(id);
-  });
-});
-
-eventChipButtons.forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const id = btn.dataset.event;
-    triggerComicWipe(`EVENT // ${btn.textContent.trim().toUpperCase()}`);
-    game.triggerEventById(id);
-  });
-});
-
 resumeBtn.addEventListener('click', () => game.resumeGame());
+pauseRetryBtn.addEventListener('click', launchRun);
 restartBtn.addEventListener('click', () => {
-  triggerComicWipe('PAPERTALE');
-  game.returnToTitle();
+  triggerComicWipe('HOME');
+  game.returnToHome();
 });
 
 toggleComic.addEventListener('change', (e) => {
@@ -342,47 +702,33 @@ touchBoostBtn.addEventListener('pointerleave', endBoost);
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
 
-  if ((e.code === 'Space' || e.code === 'Enter') && game.getMode() === 'title') {
-    e.preventDefault();
-    launchGame(startPrefMuted);
-    return;
-  }
-
-  if (e.code === 'Escape' || e.code === 'KeyP') {
+  if (e.code === 'Escape') {
+    if (!shopOverlay.classList.contains('hidden')) {
+      closeShop();
+      return;
+    }
     if (game.getMode() === 'playing') game.pauseGame();
     else if (game.getMode() === 'paused') game.resumeGame();
     return;
   }
 
-  if (e.code === 'KeyE' && game.getMode() === 'playing') {
-    game.triggerNextEvent();
+  if (e.code === 'KeyP') {
+    if (game.getMode() === 'playing') game.pauseGame();
+    else if (game.getMode() === 'paused') game.resumeGame();
     return;
   }
 
-  if (e.code === 'Digit1' && game.getMode() === 'playing') {
-    triggerComicWipe('01 COBALT MEADOW');
-    game.warpToBiome('cobalt');
-    return;
-  }
-  if (e.code === 'Digit2' && game.getMode() === 'playing') {
-    triggerComicWipe('02 SAKURA CANYON');
-    game.warpToBiome('sakura');
-    return;
-  }
-  if (e.code === 'Digit3' && game.getMode() === 'playing') {
-    triggerComicWipe('03 MINT ARCHIPELAGO');
-    game.warpToBiome('mint');
-    return;
-  }
-  if (e.code === 'Digit4' && game.getMode() === 'playing') {
-    triggerComicWipe('04 STARLIGHT INDIGO');
-    game.warpToBiome('starlight');
-    return;
+  if (e.code === 'Space' || e.code === 'Enter') {
+    if (!shopOverlay.classList.contains('hidden')) return;
+    if (game.getMode() === 'home' || game.getMode() === 'dead') {
+      e.preventDefault();
+      launchRun();
+      return;
+    }
   }
 
   if (e.code === 'KeyM') {
     const muted = game.toggleMute();
-    startPrefMuted = muted;
     syncSoundIcons(muted);
   }
 });

@@ -166,43 +166,51 @@ export function createAudioEngine() {
   function playRingChime(streak = 1) {
     const idx = Math.min(CHIME_SCALE.length - 1, Math.max(0, (streak - 1) % CHIME_SCALE.length));
     const freq = CHIME_SCALE[idx];
-    playTone(freq, 0.15, 1.1, 0, 'sine', true);
-    playTone(freq * 2.0, 0.045, 0.6, 0.01, 'triangle', true);
-    if (streak >= 3) {
-      playTone(freq * 1.5, 0.075, 0.85, 0.06, 'sine', true);
-    }
+    playTone(freq, 0.14, 0.95, 0, 'sine', true);
+    playTone(freq * 2.0, 0.055, 0.45, 0.015, 'triangle', true);
+    playTone(freq * 1.5, 0.07, 0.55, 0.055, 'sine', true);
   }
 
-  function playStarChime() {
-    // Glittering 4-note shooting star arpeggio
-    [587.33, 739.99, 880.0, 1174.66].forEach((f, i) => {
-      playTone(f, 0.11, 0.9, i * 0.055, 'sine', true);
-    });
-  }
-
-  function playBubblePop() {
+  function playCrash(isWater = false) {
     if (!ctx || muted || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(280, now);
-    osc.frequency.exponentialRampToValueAtTime(920, now + 0.09);
+    osc.type = isWater ? 'sine' : 'triangle';
+    osc.frequency.setValueAtTime(isWater ? 260 : 165, now);
+    osc.frequency.exponentialRampToValueAtTime(isWater ? 75 : 44, now + (isWater ? 0.28 : 0.22));
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.14, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
 
     osc.connect(gain);
     gain.connect(masterGain);
     osc.start(now);
-    osc.stop(now + 0.16);
-    playTone(739.99 + Math.random() * 160, 0.06, 0.55, 0.04, 'triangle', true);
+    osc.stop(now + 0.35);
+
+    if (isWater) {
+      playTone(480, 0.06, 0.24, 0.05, 'sine', true);
+      playTone(620, 0.04, 0.2, 0.1, 'sine', true);
+    } else {
+      playTone(110, 0.08, 0.24, 0.02, 'sawtooth', false);
+    }
   }
 
-  function playEventFanfare() {
-    [440.0, 587.33, 659.25, 880.0].forEach((f, i) => {
-      playTone(f, 0.09, 1.1, i * 0.08, 'triangle', true);
+  function playMilestoneFanfare() {
+    [440.0, 587.33, 739.99, 880.0, 1174.66].forEach((f, i) => {
+      playTone(f, 0.11, 1.15, i * 0.07, 'triangle', true);
+    });
+  }
+
+  function playShopBuy() {
+    playTone(587.33, 0.1, 0.45, 0, 'triangle', true);
+    playTone(880.0, 0.12, 0.6, 0.065, 'sine', true);
+  }
+
+  function playAdDoubleFanfare() {
+    [587.33, 739.99, 880.0, 1174.66].forEach((f, i) => {
+      playTone(f, 0.12, 0.9, i * 0.055, 'sine', true);
     });
   }
 
@@ -254,7 +262,7 @@ export function createAudioEngine() {
     playTone(540 + Math.random() * 140, 0.035, 0.18, 0, 'sine', false);
   }
 
-  function update(dt, planeState, mode, thermalStrength, tailwindBoost = 0) {
+  function update(dt, planeState, mode, thermalStrength) {
     if (!ctx || !initialized) return;
 
     if (ctx.state === 'running' && !muted) {
@@ -267,16 +275,15 @@ export function createAudioEngine() {
 
     const now = ctx.currentTime;
     const speedNorm = Math.max(0, Math.min(1, (planeState.speed - 16) / 36));
-    const activeFactor = mode === 'playing' ? 1.0 : 0.3;
+    const activeFactor = mode === 'playing' ? 1.0 : mode === 'dead' ? 0.12 : 0.3;
 
     const targetFreq =
       260 +
       speedNorm * 680 +
       (planeState.isBoosting ? 200 : 0) +
-      (planeState.isSkimming ? 140 : 0) +
-      tailwindBoost * 240;
+      (planeState.isSkimming ? 140 : 0);
     const targetGain =
-      (0.042 + speedNorm * 0.125 + (planeState.isSkimming ? 0.045 : 0) + tailwindBoost * 0.05) *
+      (0.042 + speedNorm * 0.125 + (planeState.isSkimming ? 0.045 : 0)) *
       activeFactor;
 
     windFilter.frequency.setTargetAtTime(targetFreq, now, 0.12);
@@ -308,9 +315,10 @@ export function createAudioEngine() {
     init,
     update,
     playRingChime,
-    playStarChime,
-    playBubblePop,
-    playEventFanfare,
+    playCrash,
+    playMilestoneFanfare,
+    playShopBuy,
+    playAdDoubleFanfare,
     playBiomeChord,
     playUiPop,
     playSoftGust,

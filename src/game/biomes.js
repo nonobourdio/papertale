@@ -14,6 +14,9 @@ export const BIOMES = {
     code: '01',
     name: 'Cobalt Meadow',
     subtitle: 'Sunlit hills, breezy windmills & candy clouds.',
+    coinValue: 1,
+    unlockMeters: 0,
+    accentColor: '#1a6dff',
     skyZenith: new THREE.Color('#1a5cf0'),
     skyMid: new THREE.Color('#53b0ff'),
     skyHorizon: new THREE.Color('#b6e4ff'),
@@ -54,6 +57,9 @@ export const BIOMES = {
     code: '02',
     name: 'Sakura Canyon',
     subtitle: 'Blossom cliffs, warm coral skies & scarlet arches.',
+    coinValue: 2,
+    unlockMeters: 500,
+    accentColor: '#ff4fa6',
     skyZenith: new THREE.Color('#7646d9'),
     skyMid: new THREE.Color('#eb7ec2'),
     skyHorizon: new THREE.Color('#ffd1a8'),
@@ -92,6 +98,9 @@ export const BIOMES = {
     code: '03',
     name: 'Mint Archipelago',
     subtitle: 'Soda-turquoise lagoons, striped lighthouses & breeze isles.',
+    coinValue: 5,
+    unlockMeters: 1200,
+    accentColor: '#00bfa6',
     skyZenith: new THREE.Color('#0082f0'),
     skyMid: new THREE.Color('#42d4ff'),
     skyHorizon: new THREE.Color('#d4fff2'),
@@ -130,6 +139,9 @@ export const BIOMES = {
     code: '04',
     name: 'Starlight Indigo',
     subtitle: 'Cosmic twilight, glowing crystal spires & disco stars.',
+    coinValue: 10,
+    unlockMeters: 2400,
+    accentColor: '#7c3ec9',
     skyZenith: new THREE.Color('#140d3b'),
     skyMid: new THREE.Color('#2e1c8a'),
     skyHorizon: new THREE.Color('#7c3ec9'),
@@ -165,10 +177,22 @@ export const BIOMES = {
 };
 
 /**
+ * Active locked biome for dedicated biome runs selected from the Home Menu.
+ * When set, the entire procedural world renders purely in that biome so its
+ * scenery, topography, landmarks, and coin-per-ring rate stay consistent.
+ */
+let lockedBiomeId = 'cobalt';
+
+export function setLockedBiome(biomeId) {
+  lockedBiomeId = BIOMES[biomeId] ? biomeId : null;
+}
+
+export function getLockedBiome() {
+  return lockedBiomeId;
+}
+
+/**
  * Smooth spatial biome weight calculator.
- * Uses soft Voronoi-like periodic cells + organic domain warping so all 4 biomes
- * repeat endlessly across the world with smooth, natural transitions.
- *
  * Returns a reusable weights object `{ cobalt, sakura, mint, starlight, dominant }`.
  */
 const _weightsScratch = {
@@ -180,6 +204,15 @@ const _weightsScratch = {
 };
 
 export function sampleBiomeWeights(x, z, out = _weightsScratch) {
+  if (lockedBiomeId) {
+    out.cobalt = lockedBiomeId === 'cobalt' ? 1 : 0;
+    out.sakura = lockedBiomeId === 'sakura' ? 1 : 0;
+    out.mint = lockedBiomeId === 'mint' ? 1 : 0;
+    out.starlight = lockedBiomeId === 'starlight' ? 1 : 0;
+    out.dominant = lockedBiomeId;
+    return out;
+  }
+
   // Organic domain warp so biome borders curve playfully like painted map regions
   const wx = x + Math.sin(z * 0.0031 + 0.7) * 95 + Math.cos(x * 0.0022) * 55;
   const wz = z + Math.cos(x * 0.0029 - 0.5) * 95 + Math.sin(z * 0.0024) * 55;
