@@ -24,6 +24,7 @@ export function createAudioEngine() {
   let windGain = null;
   let thermalGain = null;
   let delayNode = null;
+  let noiseBuffer = null;
   let padTimer = 0;
   let chordIdx = 0;
   let muted = false;
@@ -78,6 +79,7 @@ export function createAudioEngine() {
       b2 = 0.95 * b2 + white * 0.048;
       data[i] = (b0 + b1 + b2 + white * 0.015) * 0.58;
     }
+    noiseBuffer = noiseBuf;
 
     const noiseSrc = ctx.createBufferSource();
     noiseSrc.buffer = noiseBuf;
@@ -163,12 +165,66 @@ export function createAudioEngine() {
     });
   }
 
-  function playRingChime(streak = 1) {
+  function playRingChime(streak = 1, stylish = false) {
     const idx = Math.min(CHIME_SCALE.length - 1, Math.max(0, (streak - 1) % CHIME_SCALE.length));
     const freq = CHIME_SCALE[idx];
     playTone(freq, 0.14, 0.95, 0, 'sine', true);
     playTone(freq * 2.0, 0.055, 0.45, 0.015, 'triangle', true);
     playTone(freq * 1.5, 0.07, 0.55, 0.055, 'sine', true);
+    if (stylish) {
+      playTone(freq * 2.0, 0.085, 0.65, 0.04, 'sine', true);
+      playTone(freq * 2.5, 0.065, 0.55, 0.09, 'triangle', true);
+      playTone(freq * 3.0, 0.05, 0.6, 0.14, 'sine', true);
+    }
+  }
+
+  function playBarrelRoll(dir = 1) {
+    if (!ctx || muted || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const dirPitch = dir < 0 ? 0.96 : 1.04;
+
+    // 1. Filtered pink-noise aerodynamic paper whoosh sweep
+    if (noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.value = 2.4;
+      filter.frequency.setValueAtTime(360 * dirPitch, now);
+      filter.frequency.exponentialRampToValueAtTime(1650 * dirPitch, now + 0.18);
+      filter.frequency.exponentialRampToValueAtTime(420 * dirPitch, now + 0.46);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.22, now + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(masterGain);
+      src.start(now, Math.random() * 1.2, 0.5);
+    }
+
+    // 2. Crisp swirling doppler paper-whip tone
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(293.66 * dirPitch, now);
+    osc.frequency.exponentialRampToValueAtTime(587.33 * dirPitch, now + 0.17);
+    osc.frequency.exponentialRampToValueAtTime(369.99 * dirPitch, now + 0.42);
+
+    oscGain.gain.setValueAtTime(0.0001, now);
+    oscGain.gain.linearRampToValueAtTime(0.075, now + 0.04);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.44);
+
+    osc.connect(oscGain);
+    oscGain.connect(masterGain);
+    if (delayNode) oscGain.connect(delayNode);
+    osc.start(now);
+    osc.stop(now + 0.46);
+
+    // 3. Light harmonizing Dmaj9 sparkle snap at roll apex
+    playTone(880.0 * dirPitch, 0.042, 0.34, 0.12, 'sine', true);
   }
 
   function playCrash(isWater = false) {
@@ -276,14 +332,18 @@ export function createAudioEngine() {
     const now = ctx.currentTime;
     const speedNorm = Math.max(0, Math.min(1, (planeState.speed - 16) / 36));
     const activeFactor = mode === 'playing' ? 1.0 : mode === 'dead' ? 0.12 : 0.3;
+    const rollArc = planeState.isBarrelRolling
+      ? Math.sin((planeState.barrelRollProgress || 0) * Math.PI)
+      : 0;
 
     const targetFreq =
       260 +
       speedNorm * 680 +
       (planeState.isBoosting ? 200 : 0) +
-      (planeState.isSkimming ? 140 : 0);
+      (planeState.isSkimming ? 140 : 0) +
+      rollArc * 360;
     const targetGain =
-      (0.042 + speedNorm * 0.125 + (planeState.isSkimming ? 0.045 : 0)) *
+      (0.042 + speedNorm * 0.125 + (planeState.isSkimming ? 0.045 : 0) + rollArc * 0.065) *
       activeFactor;
 
     windFilter.frequency.setTargetAtTime(targetFreq, now, 0.12);
@@ -315,6 +375,7 @@ export function createAudioEngine() {
     init,
     update,
     playRingChime,
+    playBarrelRoll,
     playCrash,
     playMilestoneFanfare,
     playShopBuy,

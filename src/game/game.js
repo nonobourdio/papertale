@@ -54,6 +54,8 @@ const _forward = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _lookGoal = new THREE.Vector3();
 const _currentLook = new THREE.Vector3();
+const _wingLeft = new THREE.Vector3();
+const _wingRight = new THREE.Vector3();
 const _biomeWeights = { cobalt: 1, sakura: 0, mint: 0, starlight: 0, dominant: 'cobalt' };
 
 /**
@@ -136,6 +138,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   let mode = 'home'; // 'home' | 'playing' | 'paused' | 'dead'
   let runCoins = 0;
   let runRings = 0;
+  let runRollCatches = 0;
   let runMeters = 0;
   let runStreak = 0;
   let runNewBest = false;
@@ -147,6 +150,7 @@ export function createGame(canvas, uiCallbacks = {}) {
 
   let elapsedTime = 0;
   let treeBrushCooldown = 0;
+  let rollSparkleTimer = 0;
   let lastBoostState = false;
   let chromaticPulse = 0;
   let speedLinesSmooth = 0;
@@ -179,6 +183,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     return {
       runCoins,
       runRings,
+      runRollCatches,
       runMeters,
       bestMeters: progress.bestMeters,
       totalCoins: progress.coins,
@@ -198,21 +203,37 @@ export function createGame(canvas, uiCallbacks = {}) {
     }
   }
 
-  function handleRingCollect() {
-    const gained = getCoinsPerRing();
+  function handleRingCollect(isBarrelRollCatch = false) {
+    const stylish = Boolean(isBarrelRollCatch || plane.state.isBarrelRolling);
+    const bonus = stylish ? 1 : 0;
+    const gained = getCoinsPerRing() + bonus;
     runCoins += gained;
     runRings += 1;
     runStreak += 1;
+    if (stylish) {
+      runRollCatches += 1;
+      plane.onBarrelRollRingCatch();
+    }
     progress.coins += gained;
     progress.totalRings += 1;
     saveProgress(progress);
 
     plane.triggerRingSurge();
-    audio.playRingChime(runStreak);
-    chromaticPulse = Math.min(1.0, chromaticPulse + 0.55);
+    audio.playRingChime(runStreak, stylish);
+    chromaticPulse = Math.min(1.0, chromaticPulse + (stylish ? 0.78 : 0.55));
 
     if (uiCallbacks.onCoinCollect) {
-      uiCallbacks.onCoinCollect({ runCoins, gained, totalCoins: progress.coins, rings: runRings });
+      uiCallbacks.onCoinCollect({
+        runCoins,
+        gained,
+        bonus,
+        stylish,
+        totalCoins: progress.coins,
+        rings: runRings,
+      });
+    }
+    if (stylish && uiCallbacks.onBarrelRollCatch) {
+      uiCallbacks.onBarrelRollCatch({ gained, bonus, runRollCatches });
     }
     emitProgress();
     emitHud(true);
@@ -266,6 +287,9 @@ export function createGame(canvas, uiCallbacks = {}) {
       bestMeters: Math.max(progress.bestMeters, runMeters),
       nextLockedBiome: nextLocked,
       breeze: plane.state.breeze,
+      barrelRollReady: plane.state.barrelRollReady,
+      isBarrelRolling: plane.state.isBarrelRolling,
+      barrelRollDir: plane.state.barrelRollDir,
       speed: Math.round(plane.state.speed),
       altitude: Math.max(0, Math.round(plane.state.altitudeAboveGround)),
       isSkimming: plane.state.isSkimming,
@@ -329,7 +353,11 @@ export function createGame(canvas, uiCallbacks = {}) {
     }
 
     const speedRatio = THREE.MathUtils.clamp((plane.state.speed - 18) / 34, 0, 1);
-    const chaseDist = 8.4 + speedRatio * 2.2 + (plane.state.isBoosting ? 1.15 : 0);
+    const rollArc = plane.state.isBarrelRolling
+      ? Math.sin(plane.state.barrelRollProgress * Math.PI)
+      : 0;
+    const chaseDist =
+      8.4 + speedRatio * 2.2 + (plane.state.isBoosting ? 1.15 : 0) + rollArc * 0.95;
     const chaseHeight = 2.95 - plane.state.pitch * 1.45;
 
     _camGoal.copy(pPos).addScaledVector(_forward, -chaseDist);
@@ -356,7 +384,8 @@ export function createGame(canvas, uiCallbacks = {}) {
       54.5 +
       speedRatio * 7.8 +
       (plane.state.isBoosting ? 2.6 : 0) +
-      (plane.state.surgeTimer > 0 ? 2.4 : 0);
+      (plane.state.surgeTimer > 0 ? 2.4 : 0) +
+      rollArc * 4.2;
     if (Math.abs(camera.fov - targetFov) > 0.02) {
       camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-4.8 * dt));
       camera.updateProjectionMatrix();
@@ -364,8 +393,9 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     camera.lookAt(_currentLook);
 
-    const targetCamRoll = plane.state.roll * 0.22;
-    camRoll = THREE.MathUtils.lerp(camRoll, targetCamRoll, 1 - Math.exp(-5.2 * dt));
+    const targetCamRoll =
+      plane.state.roll * 0.22 - plane.state.barrelRollDir * rollArc * 0.14;
+    camRoll = THREE.MathUtils.lerp(camRoll, targetCamRoll, 1 - Math.exp(-5.8 * dt));
     camera.rotateZ(camRoll);
   }
 
@@ -424,20 +454,56 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     const input = controls.update(dt);
 
-    // 1. Collectibles (Golden Coin Rings + Spiraling Thermals)
+    // 0. Check buffered barrel roll trigger (fires before collectibles so catch radius expands immediately!)
+    let startedBarrelRollDir = 0;
+    if (mode === 'playing' && input.barrelRollDir !== 0) {
+      if (plane.tryStartBarrelRoll(input.barrelRollDir)) {
+        startedBarrelRollDir = controls.consumeBarrelRoll();
+      }
+    }
+
+    // 1. Collectibles (Golden Coin Rings + Spiraling Thermals; barrel roll expands vortex catch radius!)
+    const effectiveCatchRadius =
+      flightStats.ringCatchRadius + (plane.state.isBarrelRolling ? 3.5 : 0);
     const thermalStrength = collectibles.update(
       dt,
       elapsedTime,
       plane.state,
       mode,
       { onRingCollect: handleRingCollect },
-      flightStats.ringCatchRadius
+      effectiveCatchRadius
     );
 
     // 2. Paper Plane physics & crash detection
     plane.update(dt, input, mode, thermalStrength);
 
     if (mode === 'playing') {
+      if (startedBarrelRollDir !== 0) {
+        audio.init();
+        audio.playBarrelRoll(startedBarrelRollDir);
+        collectibles.spawnBarrelRollBurst(
+          plane.state.position.x,
+          plane.state.position.y,
+          plane.state.position.z,
+          plane.state.yaw,
+          startedBarrelRollDir
+        );
+        chromaticPulse = Math.max(chromaticPulse, 0.56);
+        rollSparkleTimer = 0;
+        if (uiCallbacks.onBarrelRollStart) uiCallbacks.onBarrelRollStart(startedBarrelRollDir);
+        emitHud(true);
+      }
+
+      if (plane.state.isBarrelRolling) {
+        rollSparkleTimer += dt;
+        if (rollSparkleTimer >= 0.045) {
+          rollSparkleTimer = 0;
+          plane.getWingTipWorldPositions(_wingLeft, _wingRight);
+          collectibles.spawnBarrelRollSparkle(_wingLeft.x, _wingLeft.y, _wingLeft.z, 1);
+          collectibles.spawnBarrelRollSparkle(_wingRight.x, _wingRight.y, _wingRight.z, 2);
+        }
+      }
+
       if (plane.state.isBoosting && !lastBoostState) {
         audio.playSoftGust(1.14);
         chromaticPulse = Math.max(chromaticPulse, 0.42);
@@ -495,19 +561,26 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     // 5. Reactive Comic Post-Process Effects
     const speedNorm = THREE.MathUtils.clamp((plane.state.speed - 32) / 20, 0, 1);
+    const rollArc = plane.state.isBarrelRolling
+      ? Math.sin(plane.state.barrelRollProgress * Math.PI)
+      : 0;
     const targetSpeedLines =
       mode === 'playing'
         ? Math.min(
             1.0,
             speedNorm * 0.52 +
               (plane.state.isBoosting ? 0.36 : 0) +
-              (plane.state.surgeTimer > 0 ? 0.28 : 0)
+              (plane.state.surgeTimer > 0 ? 0.28 : 0) +
+              rollArc * 0.42
           )
         : 0.0;
     speedLinesSmooth += (targetSpeedLines - speedLinesSmooth) * (1 - Math.exp(-7.0 * dt));
 
     const chromaticAmt =
-      0.12 + chromaticPulse * 0.58 + (plane.state.isBoosting ? 0.18 : 0);
+      0.12 +
+      chromaticPulse * 0.58 +
+      (plane.state.isBoosting ? 0.18 : 0) +
+      rollArc * 0.22;
 
     postProcess.render(scene, camera, {
       chromatic: chromaticAmt,
@@ -545,6 +618,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   function resetRunCounters() {
     runCoins = 0;
     runRings = 0;
+    runRollCatches = 0;
     runMeters = 0;
     runStreak = 0;
     runNewBest = false;
@@ -553,6 +627,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     adDoubled = false;
     runBestNotified = false;
     initialBestBeforeRun = progress.bestMeters;
+    rollSparkleTimer = 0;
     lastBoostState = false;
   }
 
@@ -801,6 +876,11 @@ export function createGame(canvas, uiCallbacks = {}) {
     setComicShaders,
     setHalftone,
     setBoostHeld: controls.setBoostHeld,
+    triggerBarrelRoll: (dir = 0) => {
+      if (mode !== 'playing') return;
+      audio.init();
+      controls.triggerBarrelRoll(dir);
+    },
     playUiPop: () => audio.playUiPop(),
     getPrefs: () => ({ ...prefs }),
     getProgress: cloneProgress,

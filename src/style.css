@@ -322,6 +322,14 @@ body {
   transform: rotate(2deg) scale(1.16);
 }
 
+.score-pill.stylish-pop {
+  background: var(--star);
+  transform: rotate(-3.5deg) scale(1.24);
+  box-shadow:
+    5px 5px 0 0 var(--pink),
+    -3px -3px 0 0 var(--cyan);
+}
+
 .coin-icon {
   display: inline-flex;
   align-items: center;
@@ -1515,6 +1523,9 @@ body {
   left: 50%;
   bottom: clamp(12px, 2.5vh, 22px);
   transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
   z-index: 20;
   pointer-events: none;
 }
@@ -1585,14 +1596,115 @@ body {
   transition: transform 0.08s linear;
 }
 
+.roll-pill {
+  position: relative;
+  overflow: hidden;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: #e6e3f5;
+  color: var(--ink);
+  border: 2.5px solid var(--ink);
+  box-shadow:
+    3px 3px 0 0 var(--cyan),
+    -2px -2px 0 0 var(--pink);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: rotate(1.2deg);
+  transition: transform 0.28s var(--spring), background-color 0.18s ease, box-shadow 0.2s ease;
+}
+
+.roll-pill:hover {
+  transform: rotate(-1.5deg) scale(1.07);
+}
+
+.roll-pill:active {
+  transform: scale(0.93);
+}
+
+.roll-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--paper);
+  transform-origin: left center;
+  transform: scaleX(1);
+  transition: transform 0.08s linear, background-color 0.16s ease;
+  pointer-events: none;
+}
+
+.roll-pill:not(.is-ready) .roll-fill {
+  background: var(--cyan);
+  opacity: 0.6;
+}
+
+.roll-pill.is-rolling {
+  background: var(--star);
+  transform: rotate(-2.5deg) scale(1.12);
+  box-shadow:
+    4px 4px 0 0 var(--pink),
+    -3px -3px 0 0 var(--cyan);
+}
+
+.roll-pill.is-rolling .roll-fill {
+  background: var(--star);
+  opacity: 1;
+}
+
+.roll-icon,
+.roll-lbl,
+.roll-keys {
+  position: relative;
+  z-index: 1;
+}
+
+.roll-icon {
+  flex-shrink: 0;
+  transition: transform 0.35s var(--spring);
+}
+
+.roll-pill.is-rolling.roll-right .roll-icon {
+  animation: roll-spin-cw 0.56s cubic-bezier(0.32, 0.08, 0.28, 1);
+}
+
+.roll-pill.is-rolling.roll-left .roll-icon {
+  animation: roll-spin-ccw 0.56s cubic-bezier(0.32, 0.08, 0.28, 1);
+}
+
+@keyframes roll-spin-cw {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes roll-spin-ccw {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(-360deg); }
+}
+
+.roll-keys {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--star);
+  font-size: 9.5px;
+  line-height: 1.1;
+  letter-spacing: 0.08em;
+}
+
+.touch-roll-btn,
 .touch-boost-btn {
   position: absolute;
   right: 16px;
-  bottom: 18px;
   z-index: 24;
+  min-width: 82px;
   padding: 12px 18px;
   border-radius: 999px;
-  background: var(--star);
   color: var(--ink);
   border: 2.5px solid var(--ink);
   box-shadow:
@@ -1603,6 +1715,28 @@ body {
   font-weight: 700;
   letter-spacing: 0.12em;
   touch-action: manipulation;
+  transition: transform 0.22s var(--spring), opacity 0.16s ease, background-color 0.16s ease;
+}
+
+.touch-boost-btn {
+  bottom: 18px;
+  background: var(--star);
+}
+
+.touch-roll-btn {
+  bottom: 72px;
+  background: var(--cyan);
+}
+
+.touch-roll-btn.is-recharging {
+  opacity: 0.62;
+  background: #dcd8f0;
+}
+
+.touch-roll-btn.is-rolling {
+  background: var(--pink);
+  color: var(--paper);
+  transform: scale(1.08) rotate(-4deg);
 }
 
 /* ==========================================================================
@@ -1934,8 +2068,21 @@ input:focus-visible {
     padding: 7px 11px;
   }
 
+  .hud-bottom {
+    gap: 7px;
+  }
+
+  .roll-pill {
+    padding: 7px 10px;
+    font-size: 10px;
+  }
+
+  .roll-keys {
+    display: none;
+  }
+
   .breeze-track {
-    width: 84px;
+    width: 72px;
   }
 
   .death-card,

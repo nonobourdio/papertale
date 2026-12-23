@@ -214,7 +214,7 @@
             </div>
             <div id="home-biome-grid" class="biome-grid" role="list"></div>
             <p class="gate-keys-note">
-              WASD / ARROWS OR DRAG TO GLIDE &middot; SPACE / SHIFT BOOST &middot; RIDE THERMALS &middot; DON'T HIT THE GROUND
+              WASD / ARROWS OR DRAG TO GLIDE &middot; SPACE / SHIFT BOOST &middot; Q / E OR DOUBLE-TAP A / D BARREL ROLL &middot; RIDE THERMALS
             </p>
           </div>
         </div>
@@ -349,9 +349,9 @@
       </section>
 
       <!-- ================================================================
-           BOTTOM COMIC BREEZE METER & FLIGHT TELEMETRY
+           BOTTOM COMIC BREEZE METER, BARREL ROLL PILL & FLIGHT TELEMETRY
            ================================================================ -->
-      <footer id="hud-bottom" class="hud-bottom hidden" aria-label="Breeze meter and flight telemetry">
+      <footer id="hud-bottom" class="hud-bottom hidden" aria-label="Breeze meter, barrel roll, and flight telemetry">
         <div class="telemetry-pill">
           <span class="tele-stat"><span class="tele-lbl">SPD</span> <strong id="hud-spd">27</strong></span>
           <div class="breeze-track" title="Breeze boost energy (Hold Space or Shift)">
@@ -359,9 +359,39 @@
           </div>
           <span id="hud-alt-wrap" class="tele-stat"><span class="tele-lbl">ALT</span> <strong id="hud-alt">28m</strong></span>
         </div>
+
+        <button
+          id="roll-pill-btn"
+          class="roll-pill is-ready"
+          type="button"
+          title="Barrel roll — Q / E, double-tap A / D, or right-click"
+          aria-label="Trigger barrel roll"
+        >
+          <span id="roll-fill" class="roll-fill" aria-hidden="true"></span>
+          <svg class="roll-icon" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
+            <path
+              d="M15.8 8.4A6.2 6.2 0 1 0 14.5 14.3"
+              stroke="currentColor"
+              stroke-width="2.3"
+              stroke-linecap="round"
+            />
+            <path
+              d="M16.6 4.6V8.8H12.4"
+              stroke="currentColor"
+              stroke-width="2.3"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span class="roll-lbl">ROLL</span>
+          <span class="roll-keys">Q/E</span>
+        </button>
       </footer>
 
-      <!-- Touch Breeze Boost Button (coarse pointers) -->
+      <!-- Touch Flight Buttons (coarse pointers) -->
+      <button id="touch-roll-btn" class="touch-roll-btn hidden" type="button" aria-label="Tap for barrel roll">
+        ROLL
+      </button>
       <button id="touch-boost-btn" class="touch-boost-btn hidden" type="button" aria-label="Hold for breeze boost">
         BOOST
       </button>

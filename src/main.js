@@ -49,6 +49,9 @@ const hudSpd = document.getElementById('hud-spd');
 const hudAlt = document.getElementById('hud-alt');
 const hudAltWrap = document.getElementById('hud-alt-wrap');
 const breezeFill = document.getElementById('breeze-fill');
+const rollPillBtn = document.getElementById('roll-pill-btn');
+const rollFill = document.getElementById('roll-fill');
+const touchRollBtn = document.getElementById('touch-roll-btn');
 const touchBoostBtn = document.getElementById('touch-boost-btn');
 const dragIndicator = document.getElementById('drag-indicator');
 const dragKnob = document.getElementById('drag-knob');
@@ -501,6 +504,7 @@ function syncModeUI(mode) {
     flightHudLeft.classList.add('hidden');
     biomePill.classList.add('hidden');
     hudBottom.classList.add('hidden');
+    touchRollBtn.classList.add('hidden');
     touchBoostBtn.classList.add('hidden');
     pauseOverlay.classList.add('hidden');
     deathOverlay.classList.add('hidden');
@@ -521,9 +525,13 @@ function syncModeUI(mode) {
     hudBottom.classList.remove('hidden');
     menuIconBars.classList.remove('hidden');
     menuIconClose.classList.add('hidden');
-    if (isTouchDevice) touchBoostBtn.classList.remove('hidden');
+    if (isTouchDevice) {
+      touchRollBtn.classList.remove('hidden');
+      touchBoostBtn.classList.remove('hidden');
+    }
   } else if (mode === 'paused') {
     pauseOverlay.classList.remove('hidden');
+    touchRollBtn.classList.add('hidden');
     touchBoostBtn.classList.add('hidden');
     menuIconBars.classList.add('hidden');
     menuIconClose.classList.remove('hidden');
@@ -532,6 +540,7 @@ function syncModeUI(mode) {
     pauseOverlay.classList.add('hidden');
     shopOverlay.classList.add('hidden');
     hudBottom.classList.add('hidden');
+    touchRollBtn.classList.add('hidden');
     touchBoostBtn.classList.add('hidden');
     flightHudLeft.classList.add('hidden');
     biomePill.classList.add('hidden');
@@ -539,6 +548,8 @@ function syncModeUI(mode) {
     deathOverlay.classList.remove('hidden');
   }
 }
+
+let lastMilestoneToastAt = 0;
 
 const game = createGame(canvas, {
   onModeChange(mode) {
@@ -549,15 +560,30 @@ const game = createGame(canvas, {
     syncProgressUI(progress);
   },
 
-  onCoinCollect() {
-    hudScore.classList.remove('pop');
+  onCoinCollect(info) {
+    const stylish = Boolean(info && info.stylish);
+    hudScore.classList.remove('pop', 'stylish-pop');
     void hudScore.offsetWidth;
-    hudScore.classList.add('pop');
+    hudScore.classList.add(stylish ? 'stylish-pop' : 'pop');
     clearTimeout(scorePopTimer);
-    scorePopTimer = setTimeout(() => hudScore.classList.remove('pop'), 260);
+    scorePopTimer = setTimeout(
+      () => hudScore.classList.remove('pop', 'stylish-pop'),
+      stylish ? 420 : 260
+    );
+  },
+
+  onBarrelRollCatch({ gained, bonus }) {
+    // Avoid stomping over a freshly shown biome unlock milestone toast
+    if (performance.now() - lastMilestoneToastAt < 4500) return;
+    showTextBubble(
+      'BARREL ROLL CATCH!',
+      `+${gained} coins (+${bonus} style bonus) & faster roll recharge!`,
+      2400
+    );
   },
 
   onBiomeUnlocked(biome) {
+    lastMilestoneToastAt = performance.now();
     showTextBubble(
       `MILESTONE ${formatMeters(biome.unlockMeters)}!`,
       `${biome.name} unlocked! Select it in the Home Menu for +${biome.coinValue} coins per ring!`,
@@ -597,6 +623,17 @@ const game = createGame(canvas, {
     hudAlt.textContent = `${data.altitude}m`;
     hudAltWrap.classList.toggle('is-low-alt', data.mode === 'playing' && data.altitude <= 5);
     breezeFill.style.transform = `scaleX(${Math.max(0.03, data.breeze).toFixed(3)})`;
+
+    const rollReady = typeof data.barrelRollReady === 'number' ? data.barrelRollReady : 1;
+    const isRolling = Boolean(data.isBarrelRolling);
+    rollFill.style.transform = `scaleX(${Math.max(0, Math.min(1, isRolling ? 1 : rollReady)).toFixed(3)})`;
+    rollPillBtn.classList.toggle('is-ready', !isRolling && rollReady >= 0.999);
+    rollPillBtn.classList.toggle('is-rolling', isRolling);
+    rollPillBtn.classList.toggle('roll-left', isRolling && data.barrelRollDir < 0);
+    rollPillBtn.classList.toggle('roll-right', isRolling && data.barrelRollDir >= 0);
+
+    touchRollBtn.classList.toggle('is-rolling', isRolling);
+    touchRollBtn.classList.toggle('is-recharging', !isRolling && rollReady < 0.999);
 
     syncBiomeHeader(data.biome);
 
@@ -746,7 +783,17 @@ toggleQuality.addEventListener('change', (e) => {
   game.setQuality(e.target.checked ? 'crisp' : 'cozy');
 });
 
-// Touch Boost button
+// Barrel roll HUD pill & touch buttons
+rollPillBtn.addEventListener('click', () => {
+  game.triggerBarrelRoll(0);
+  rollPillBtn.blur();
+});
+
+touchRollBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  game.triggerBarrelRoll(0);
+});
+
 const startBoost = (e) => {
   e.preventDefault();
   game.setBoostHeld(true);

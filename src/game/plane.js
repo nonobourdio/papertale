@@ -504,9 +504,133 @@ function createWindRibbon(scene) {
   return { update, reset, setColors, dispose };
 }
 
+const VORTEX_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const VORTEX_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uProgress;
+  uniform float uDir;
+  uniform vec3 uCoreColor;
+  uniform vec3 uCyanColor;
+  uniform vec3 uPinkColor;
+  varying vec2 vUv;
+
+  void main() {
+    vec2 p = (vUv - 0.5) * 2.0;
+    float r = length(p);
+    float angle = atan(p.y, p.x);
+
+    float spin = angle * 2.0 + uDir * (uProgress * 9.5 + r * 3.8);
+    float arcA = smoothstep(0.08, 0.44, sin(spin));
+    float arcB = smoothstep(0.28, 0.66, sin(spin + 2.35));
+
+    float radialBand = smoothstep(0.36, 0.54, r) * smoothstep(1.0, 0.72, r);
+    float fadeIn = smoothstep(0.0, 0.14, uProgress);
+    float fadeOut = pow(1.0 - clamp(uProgress, 0.0, 1.0), 1.45);
+
+    vec3 col = mix(uCyanColor, uPinkColor, smoothstep(-0.2, 0.45, sin(angle - uDir * uProgress * 6.0)));
+    col = mix(col, uCoreColor, arcB * 0.72);
+
+    float alpha = radialBand * (arcA * 0.62 + arcB * 0.38) * fadeIn * fadeOut * 0.9;
+    if (alpha < 0.01) discard;
+
+    gl_FragColor = vec4(col, alpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+/**
+ * Reusable zero-allocation comic sonic wind vortex ring emitted on barrel roll start.
+ */
+function createBarrelRollVortex(scene) {
+  const geo = new THREE.RingGeometry(0.85, 2.45, 36, 1);
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: VORTEX_VERTEX_SHADER,
+    fragmentShader: VORTEX_FRAGMENT_SHADER,
+    uniforms: {
+      uProgress: { value: 1.0 },
+      uDir: { value: 1.0 },
+      uCoreColor: { value: new THREE.Color('#fffdf6') },
+      uCyanColor: { value: new THREE.Color('#62e3ff') },
+      uPinkColor: { value: new THREE.Color('#ff4fa6') },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 4;
+  scene.add(mesh);
+
+  const driftDir = new THREE.Vector3();
+  let active = false;
+  let elapsed = 0;
+  const duration = 0.48;
+
+  function setColors(coreHex, leftHex, rightHex) {
+    mat.uniforms.uCoreColor.value.set(coreHex);
+    mat.uniforms.uCyanColor.value.set(leftHex);
+    mat.uniforms.uPinkColor.value.set(rightHex);
+  }
+
+  function trigger(pos, pitch, yaw, dir) {
+    _euler.set(pitch, yaw, 0, 'YXZ');
+    driftDir.set(0, 0, 1).applyEuler(_euler).normalize();
+    mesh.position.copy(pos).addScaledVector(driftDir, 0.45);
+    mesh.quaternion.setFromEuler(_euler);
+    mesh.scale.setScalar(0.62);
+    mesh.visible = true;
+    mat.uniforms.uProgress.value = 0.0;
+    mat.uniforms.uDir.value = dir < 0 ? -1.0 : 1.0;
+    elapsed = 0;
+    active = true;
+  }
+
+  function hide() {
+    active = false;
+    mesh.visible = false;
+  }
+
+  function update(dt) {
+    if (!active) return;
+    elapsed += dt;
+    const t = elapsed / duration;
+    if (t >= 1.0) {
+      hide();
+      return;
+    }
+    const eased = 1.0 - Math.pow(1.0 - t, 2.2);
+    mesh.scale.setScalar(0.62 + eased * 2.1);
+    mesh.position.addScaledVector(driftDir, 5.2 * dt);
+    mat.uniforms.uProgress.value = t;
+  }
+
+  function dispose() {
+    scene.remove(mesh);
+    geo.dispose();
+    mat.dispose();
+  }
+
+  return { setColors, trigger, hide, update, dispose };
+}
+
+const BARREL_ROLL_DURATION = 0.56;
+const BARREL_ROLL_BASE_COOLDOWN = 1.85;
+const BARREL_ROLL_BREEZE_COST = 0.14;
+const BARREL_ROLL_SETTLE_DURATION = 0.24;
+
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
+const _rollRight = new THREE.Vector3();
 const _leftTipLocal = new THREE.Vector3(-1.48, 0.26, 1.4);
 const _rightTipLocal = new THREE.Vector3(1.48, 0.26, 1.4);
 const _leftTipWorld = new THREE.Vector3();
@@ -514,7 +638,7 @@ const _rightTipWorld = new THREE.Vector3();
 
 /**
  * Player-controlled comic origami paper plane with upgradeable gliding stats,
- * swappable 3D origami models, thermal riding, and ground/water crash detection.
+ * swappable 3D origami models, barrel rolls, thermal riding, and crash detection.
  */
 export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES.classic) {
   const paperTex = createPaperTexture();
@@ -523,6 +647,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
   const leftTrail = createWindRibbon(scene);
   const rightTrail = createWindRibbon(scene);
+  const rollVortex = createBarrelRollVortex(scene);
 
   let currentModel = null;
   let flightStats = computeFlightStats(createDefaultProgress());
@@ -541,6 +666,17 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     isOverWater: false,
     isBoosting: false,
     inThermal: false,
+    isBarrelRolling: false,
+    barrelRollDir: 0,
+    lastBarrelRollDir: 1,
+    barrelRollProgress: 0,
+    barrelRollAngle: 0,
+    barrelRollCooldown: 0,
+    barrelRollCooldownMax: BARREL_ROLL_BASE_COOLDOWN,
+    barrelRollReady: 1.0,
+    barrelRollPowered: false,
+    rollSettleTimer: 0,
+    barrelRollCount: 0,
     crashed: false,
     crashSurface: 'ground',
     crashTime: 0,
@@ -560,6 +696,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     _rightTipLocal.copy(currentModel.rightTip);
     leftTrail.setColors(def.colors.trailCore, def.colors.trailLeft, def.colors.trailRight);
     rightTrail.setColors(def.colors.trailCore, def.colors.trailLeft, def.colors.trailRight);
+    rollVortex.setColors(def.colors.trailCore, def.colors.trailLeft, def.colors.trailRight);
     syncTransform(0, 0);
     leftTrail.reset(_leftTipWorld);
     rightTrail.reset(_rightTipWorld);
@@ -571,7 +708,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
   function syncTransform(dt, steerInput) {
     container.position.copy(state.position);
-    _euler.set(state.pitch, state.yaw, state.roll, 'YXZ');
+    _euler.set(state.pitch, state.yaw, state.roll + state.barrelRollAngle, 'YXZ');
     container.quaternion.setFromEuler(_euler);
 
     if (currentModel) {
@@ -582,10 +719,22 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
         modelRoot.scale.set(1.0, 0.92, 0.96);
       } else {
         const flutter = Math.sin(state.elapsed * 4.0) * 0.02;
-        modelRoot.rotation.z = flutter - steerInput * 0.065;
-        modelRoot.rotation.x = Math.cos(state.elapsed * 2.6) * 0.012 + (state.isBoosting ? 0.035 : 0);
-        const flex = 1.0 + Math.sin(state.elapsed * 6.5) * 0.01 + (state.isBoosting ? 0.028 : 0);
-        modelRoot.scale.set(flex, 1.0 / Math.sqrt(flex), 1.0);
+        const settleNorm = state.rollSettleTimer / BARREL_ROLL_SETTLE_DURATION;
+        const settleWobble =
+          state.rollSettleTimer > 0
+            ? Math.sin((1.0 - settleNorm) * Math.PI * 2.0) * settleNorm * 0.12 * -state.lastBarrelRollDir
+            : 0;
+        const rollArc = state.isBarrelRolling ? Math.sin(state.barrelRollProgress * Math.PI) : 0;
+
+        modelRoot.rotation.z = flutter - steerInput * 0.065 + settleWobble;
+        modelRoot.rotation.x =
+          Math.cos(state.elapsed * 2.6) * 0.012 + (state.isBoosting ? 0.035 : 0) + rollArc * 0.045;
+        const flex =
+          1.0 +
+          Math.sin(state.elapsed * 6.5) * 0.01 +
+          (state.isBoosting ? 0.028 : 0) +
+          rollArc * 0.055;
+        modelRoot.scale.set(flex, 1.0 / Math.sqrt(flex), 1.0 + rollArc * 0.04);
       }
     }
 
@@ -597,20 +746,23 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
     const speedRatio = THREE.MathUtils.clamp((state.speed - 16) / 34, 0, 1);
     const crashFade = state.crashed ? Math.max(0, 1.0 - state.crashTime * 1.4) : 1.0;
+    const rollArc = state.isBarrelRolling ? Math.sin(state.barrelRollProgress * Math.PI) : 0;
     const ribbonOpacity =
       (0.34 +
         speedRatio * 0.32 +
         (state.isBoosting ? 0.22 : 0) +
-        (state.surgeTimer > 0 ? 0.22 : 0)) *
+        (state.surgeTimer > 0 ? 0.22 : 0) +
+        rollArc * 0.32) *
       crashFade;
     const ribbonWidth =
       0.11 +
       speedRatio * 0.065 +
-      (state.isBoosting || state.surgeTimer > 0 ? 0.06 : 0);
+      (state.isBoosting || state.surgeTimer > 0 ? 0.06 : 0) +
+      rollArc * 0.095;
 
     if (dt > 0) {
-      leftTrail.update(_leftTipWorld, _right, ribbonWidth, Math.min(ribbonOpacity, 0.92));
-      rightTrail.update(_rightTipWorld, _right, ribbonWidth, Math.min(ribbonOpacity, 0.92));
+      leftTrail.update(_leftTipWorld, _right, ribbonWidth, Math.min(ribbonOpacity, 0.96));
+      rightTrail.update(_rightTipWorld, _right, ribbonWidth, Math.min(ribbonOpacity, 0.96));
     }
   }
 
@@ -643,6 +795,18 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.isBoosting = false;
     state.isSkimming = false;
     state.inThermal = false;
+    state.isBarrelRolling = false;
+    state.barrelRollDir = 0;
+    state.lastBarrelRollDir = 1;
+    state.barrelRollProgress = 0;
+    state.barrelRollAngle = 0;
+    state.barrelRollCooldown = 0;
+    state.barrelRollCooldownMax = BARREL_ROLL_BASE_COOLDOWN / Math.sqrt(flightStats.handlingMul);
+    state.barrelRollReady = 1.0;
+    state.barrelRollPowered = false;
+    state.rollSettleTimer = 0;
+    state.barrelRollCount = 0;
+    rollVortex.hide();
 
     const surfY = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
     state.altitudeAboveGround = spawnY - surfY;
@@ -650,6 +814,47 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     syncTransform(0, 0);
     leftTrail.reset(_leftTipWorld);
     rightTrail.reset(_rightTipWorld);
+  }
+
+  function tryStartBarrelRoll(dir = 1) {
+    if (state.crashed || state.isBarrelRolling || state.barrelRollCooldown > 0) {
+      return false;
+    }
+
+    const rollDir = dir < 0 ? -1 : 1;
+    const cooldownMax = BARREL_ROLL_BASE_COOLDOWN / Math.sqrt(flightStats.handlingMul);
+    const powered = state.breeze >= BARREL_ROLL_BREEZE_COST * 0.7;
+    if (powered) {
+      state.breeze = Math.max(0, state.breeze - BARREL_ROLL_BREEZE_COST);
+    }
+
+    state.isBarrelRolling = true;
+    state.barrelRollDir = rollDir;
+    state.lastBarrelRollDir = rollDir;
+    state.barrelRollProgress = 0;
+    state.barrelRollAngle = 0;
+    state.barrelRollCooldownMax = cooldownMax;
+    state.barrelRollCooldown = cooldownMax;
+    state.barrelRollReady = 0.0;
+    state.barrelRollPowered = powered;
+    state.rollSettleTimer = 0;
+    state.barrelRollCount += 1;
+
+    // Immediate crisp forward slipstream impulse
+    const speedKick = powered ? 4.8 : 2.2;
+    state.speed = Math.min(flightStats.maxSpeed, state.speed + speedKick);
+
+    rollVortex.trigger(state.position, state.pitch, state.yaw, rollDir);
+    return true;
+  }
+
+  function onBarrelRollRingCatch() {
+    // Reward skillful mid-roll ring catches with faster roll recharge & bonus breeze
+    state.barrelRollCooldown = Math.max(
+      state.isBarrelRolling ? (1.0 - state.barrelRollProgress) * BARREL_ROLL_DURATION : 0,
+      state.barrelRollCooldown - 0.95
+    );
+    state.breeze = Math.min(1.0, state.breeze + 0.14);
   }
 
   function triggerRingSurge() {
@@ -662,18 +867,46 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.elapsed += dt;
     state.inThermal = thermalStrength > 0.01;
     if (state.surgeTimer > 0) state.surgeTimer = Math.max(0, state.surgeTimer - dt);
+    if (state.rollSettleTimer > 0) state.rollSettleTimer = Math.max(0, state.rollSettleTimer - dt);
+    rollVortex.update(dt);
 
     // Post-crash resting state on the ground/water
     if (mode === 'dead' || state.crashed) {
       state.crashTime += dt;
       state.isBoosting = false;
       state.isSkimming = false;
+      state.isBarrelRolling = false;
+      state.barrelRollAngle = 0;
       state.speed = Math.max(0, state.speed - 45 * dt);
       state.pitch = THREE.MathUtils.lerp(state.pitch, -0.22, 1 - Math.exp(-5.0 * dt));
       state.roll = THREE.MathUtils.lerp(state.roll, 0.34, 1 - Math.exp(-4.0 * dt));
       syncTransform(dt, 0);
       return;
     }
+
+    // Advance active barrel roll spin & recharge cooldown
+    if (state.barrelRollCooldown > 0) {
+      state.barrelRollCooldown = Math.max(0, state.barrelRollCooldown - dt);
+    }
+    if (state.isBarrelRolling) {
+      state.barrelRollProgress += dt / BARREL_ROLL_DURATION;
+      if (state.barrelRollProgress >= 1.0) {
+        state.isBarrelRolling = false;
+        state.barrelRollProgress = 0;
+        state.barrelRollAngle = 0;
+        state.barrelRollDir = 0;
+        state.rollSettleTimer = BARREL_ROLL_SETTLE_DURATION;
+      } else {
+        const t = state.barrelRollProgress;
+        const sineEase = 0.5 - 0.5 * Math.cos(t * Math.PI);
+        const eased = 0.22 * t + 0.78 * sineEase;
+        state.barrelRollAngle = -state.barrelRollDir * eased * Math.PI * 2.0;
+      }
+    }
+    state.barrelRollReady =
+      state.barrelRollCooldownMax > 0
+        ? THREE.MathUtils.clamp(1.0 - state.barrelRollCooldown / state.barrelRollCooldownMax, 0, 1)
+        : 1.0;
 
     let steer = 0;
     let pitchCmd = 0;
@@ -723,6 +956,11 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       state.pitch = THREE.MathUtils.lerp(state.pitch, -0.04, 1 - Math.exp(-pitchRelax * dt));
     }
 
+    // Gentle dive-recovery nudge when barrel rolling out of a steep nose-dive
+    if (state.isBarrelRolling && state.pitch < -0.14) {
+      state.pitch = THREE.MathUtils.lerp(state.pitch, -0.08, 1 - Math.exp(-2.4 * dt));
+    }
+
     // Energy stall softness: climbing steeply when slow gently drops the nose
     const stallSpeed = flightStats.minSpeed + 3.2;
     if (mode === 'playing' && state.speed < stallSpeed && state.pitch > 0.1) {
@@ -744,10 +982,15 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     }
 
     // Energy-conserving glider speed & lift
+    const rollArc = state.isBarrelRolling ? Math.sin(state.barrelRollProgress * Math.PI) : 0;
+    const rollPower = state.barrelRollPowered ? 1.0 : 0.48;
     const cruiseTarget = mode === 'home' ? 26.5 : flightStats.cruiseSpeed;
     const gravityAccel = -Math.sin(state.pitch) * 23.5;
     const drag = (state.speed - cruiseTarget) * 0.68;
-    const boostThrust = (wantsBoost ? flightStats.boostThrust : 0) + (state.surgeTimer > 0 ? 11.5 : 0);
+    const boostThrust =
+      (wantsBoost ? flightStats.boostThrust : 0) +
+      (state.surgeTimer > 0 ? 11.5 : 0) +
+      rollArc * 6.5 * rollPower;
 
     state.speed += (gravityAccel - drag + boostThrust) * dt;
     state.speed = THREE.MathUtils.clamp(
@@ -760,12 +1003,22 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     _forward.set(0, 0, -1).applyEuler(_euler).normalize();
     state.velocity.copy(_forward).multiplyScalar(state.speed);
 
+    // Lateral barrel arc swoop along horizontal wing axis (lets player juke into rings or dodge hills!)
+    if (state.isBarrelRolling) {
+      _rollRight.set(Math.cos(state.yaw), 0, -Math.sin(state.yaw));
+      const lateralSpeed = state.barrelRollDir * 13.5 * rollArc * Math.min(1.25, handling);
+      state.velocity.addScaledVector(_rollRight, lateralSpeed);
+    }
+
     // Natural glide sink scales with Glide Wings upgrade & plane design so upgrades visibly increase distance
     const speedLiftBonus = THREE.MathUtils.clamp((state.speed - 22) / 30, 0, 0.55);
-    const naturalSink = mode === 'home' ? 0 : -flightStats.sinkRate * (1.0 - speedLiftBonus * 0.45);
+    const sinkDamping = 1.0 - rollArc * 0.85;
+    const naturalSink =
+      mode === 'home' ? 0 : -flightStats.sinkRate * (1.0 - speedLiftBonus * 0.45) * sinkDamping;
     const thermalLift = thermalStrength * 19.0 * flightStats.thermalLiftMul;
     const boostLift = wantsBoost ? flightStats.boostLift : 0;
-    state.velocity.y += naturalSink + thermalLift + boostLift;
+    const rollLift = rollArc * 3.8 * rollPower;
+    state.velocity.y += naturalSink + thermalLift + boostLift + rollLift;
 
     const prevX = state.position.x;
     const prevZ = state.position.z;
@@ -807,6 +1060,9 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
         state.crashTime = 0;
         state.isBoosting = false;
         state.isSkimming = false;
+        state.isBarrelRolling = false;
+        state.barrelRollAngle = 0;
+        state.barrelRollDir = 0;
       }
     }
 
@@ -818,11 +1074,17 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     return out.set(0, 0, -1).applyEuler(_euler).normalize();
   }
 
+  function getWingTipWorldPositions(outLeft, outRight) {
+    outLeft.copy(_leftTipWorld);
+    outRight.copy(_rightTipWorld);
+  }
+
   function dispose() {
     if (currentModel) currentModel.dispose();
     paperTex.dispose();
     leftTrail.dispose();
     rightTrail.dispose();
+    rollVortex.dispose();
   }
 
   setPlaneDef(initialPlaneDef);
@@ -835,8 +1097,11 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     setPlaneDef,
     setFlightStats,
     resetForBiome,
+    tryStartBarrelRoll,
+    onBarrelRollRingCatch,
     triggerRingSurge,
     getForward,
+    getWingTipWorldPositions,
     dispose,
   };
 }

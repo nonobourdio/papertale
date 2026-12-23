@@ -1,7 +1,8 @@
 /**
  * Effortless unified input controller for Papertale.
- * Combines smooth keyboard steering (WASD / Arrow keys + Space/Shift breeze boost),
- * click/touch-and-drag gliding directly on the canvas, and optional hands-free mouse follow.
+ * Combines smooth keyboard steering (WASD / Arrow keys + Space/Shift breeze boost
+ * + Q/E or double-tap A/D/Arrows for barrel rolls), click/touch-and-drag gliding
+ * directly on the canvas, and optional hands-free mouse follow.
  */
 export function createControls(canvas, options = {}) {
   const keys = new Set();
@@ -10,11 +11,12 @@ export function createControls(canvas, options = {}) {
   let mouseFollow = Boolean(options.mouseFollow);
   let enabled = false;
 
-  // Smoothed final analog axes
+  // Smoothed final analog axes + buffered barrel roll trigger
   const input = {
     steer: 0, // -1 left, +1 right
     pitch: 0, // +1 climb, -1 dive
     boost: false,
+    barrelRollDir: 0, // -1 left, +1 right, 0 none
     hasUserMoved: false,
   };
 
@@ -39,7 +41,40 @@ export function createControls(canvas, options = {}) {
 
   let boostButtonHeld = false;
 
+  // Barrel roll input buffer & double-tap tracker
+  const DOUBLE_TAP_MS = 280;
+  const ROLL_BUFFER_SEC = 0.14;
+  let lastTapDir = 0;
+  let lastTapTime = 0;
+  let pendingRollDir = 0;
+  let pendingRollTimer = 0;
+  let lastSteerSide = 1;
+
   const DRAG_MAX_RADIUS = 84;
+
+  function queueBarrelRoll(dir) {
+    if (!enabled) return;
+    let resolved = dir;
+    if (!resolved) {
+      if (Math.abs(input.steer) > 0.12) {
+        resolved = input.steer < 0 ? -1 : 1;
+      } else {
+        resolved = lastSteerSide;
+      }
+    }
+    pendingRollDir = resolved < 0 ? -1 : 1;
+    pendingRollTimer = ROLL_BUFFER_SEC;
+    input.barrelRollDir = pendingRollDir;
+    input.hasUserMoved = true;
+  }
+
+  function consumeBarrelRoll() {
+    const dir = pendingRollDir;
+    pendingRollDir = 0;
+    pendingRollTimer = 0;
+    input.barrelRollDir = 0;
+    return dir;
+  }
 
   function onKeyDown(e) {
     if (
@@ -52,14 +87,49 @@ export function createControls(canvas, options = {}) {
       if (enabled) e.preventDefault();
     }
     keys.add(e.code);
-    if (
-      enabled &&
-      (e.code === 'KeyW' ||
-        e.code === 'KeyA' ||
-        e.code === 'KeyS' ||
-        e.code === 'KeyD' ||
-        e.code.startsWith('Arrow'))
-    ) {
+
+    if (!enabled || e.repeat) return;
+
+    if (e.code === 'KeyQ') {
+      queueBarrelRoll(-1);
+      return;
+    }
+    if (e.code === 'KeyE') {
+      queueBarrelRoll(1);
+      return;
+    }
+
+    if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
+      input.hasUserMoved = true;
+      lastSteerSide = -1;
+      const now = performance.now();
+      if (lastTapDir === -1 && now - lastTapTime <= DOUBLE_TAP_MS) {
+        queueBarrelRoll(-1);
+        lastTapDir = 0;
+        lastTapTime = 0;
+      } else {
+        lastTapDir = -1;
+        lastTapTime = now;
+      }
+      return;
+    }
+
+    if (e.code === 'KeyD' || e.code === 'ArrowRight') {
+      input.hasUserMoved = true;
+      lastSteerSide = 1;
+      const now = performance.now();
+      if (lastTapDir === 1 && now - lastTapTime <= DOUBLE_TAP_MS) {
+        queueBarrelRoll(1);
+        lastTapDir = 0;
+        lastTapTime = 0;
+      } else {
+        lastTapDir = 1;
+        lastTapTime = now;
+      }
+      return;
+    }
+
+    if (e.code === 'KeyW' || e.code === 'KeyS' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
       input.hasUserMoved = true;
     }
   }
@@ -74,10 +144,24 @@ export function createControls(canvas, options = {}) {
     drag.steer = 0;
     drag.pitch = 0;
     boostButtonHeld = false;
+    pendingRollDir = 0;
+    pendingRollTimer = 0;
+    input.barrelRollDir = 0;
+    lastTapDir = 0;
+    lastTapTime = 0;
+  }
+
+  function onContextMenu(e) {
+    if (enabled) e.preventDefault();
   }
 
   function onPointerDown(e) {
     if (!enabled) return;
+    if (e.pointerType === 'mouse' && e.button === 2) {
+      e.preventDefault();
+      queueBarrelRoll(0);
+      return;
+    }
     if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
     drag.active = true;
     drag.pointerId = e.pointerId;
@@ -141,6 +225,7 @@ export function createControls(canvas, options = {}) {
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onWindowBlur);
   canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('contextmenu', onContextMenu);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerUp);
@@ -168,6 +253,10 @@ export function createControls(canvas, options = {}) {
         rawPitch = pointerFollow.pitch;
       }
 
+      if (Math.abs(rawSteer) > 0.15) {
+        lastSteerSide = rawSteer < 0 ? -1 : 1;
+      }
+
       if (invertPitch) {
         rawPitch = -rawPitch;
       }
@@ -177,8 +266,19 @@ export function createControls(canvas, options = {}) {
         keys.has('Space') ||
         keys.has('ShiftLeft') ||
         keys.has('ShiftRight');
+
+      if (pendingRollTimer > 0) {
+        pendingRollTimer = Math.max(0, pendingRollTimer - dt);
+        if (pendingRollTimer === 0) {
+          pendingRollDir = 0;
+        }
+      }
+      input.barrelRollDir = pendingRollDir;
     } else {
       input.boost = false;
+      pendingRollDir = 0;
+      pendingRollTimer = 0;
+      input.barrelRollDir = 0;
     }
 
     const smooth = 1 - Math.exp(-10.5 * dt);
@@ -194,6 +294,11 @@ export function createControls(canvas, options = {}) {
       drag.steer = 0;
       drag.pitch = 0;
       boostButtonHeld = false;
+      pendingRollDir = 0;
+      pendingRollTimer = 0;
+      input.barrelRollDir = 0;
+      lastTapDir = 0;
+      lastTapTime = 0;
     }
   }
 
@@ -214,11 +319,16 @@ export function createControls(canvas, options = {}) {
     boostButtonHeld = Boolean(val);
   }
 
+  function triggerBarrelRoll(dir = 0) {
+    queueBarrelRoll(dir);
+  }
+
   function dispose() {
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onWindowBlur);
     canvas.removeEventListener('pointerdown', onPointerDown);
+    canvas.removeEventListener('contextmenu', onContextMenu);
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
     window.removeEventListener('pointercancel', onPointerUp);
@@ -232,6 +342,8 @@ export function createControls(canvas, options = {}) {
     setInvertPitch,
     setMouseFollow,
     setBoostHeld,
+    triggerBarrelRoll,
+    consumeBarrelRoll,
     dispose,
   };
 }

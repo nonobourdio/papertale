@@ -281,6 +281,54 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     }
   }
 
+  function spawnBarrelRollBurst(x, y, z, yaw, dir = 1) {
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const spinSign = dir < 0 ? -1 : 1;
+    const count = 18;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      // Tangential swirl velocity + radial expansion perpendicular to flight heading
+      const tx = -sa * spinSign;
+      const ty = ca * spinSign;
+      const rad = 1.65;
+      const outSpd = 5.5 + Math.random() * 4.5;
+      const tanSpd = 4.2 + Math.random() * 2.5;
+      const vx = rx * (ca * outSpd + tx * tanSpd);
+      const vy = sa * outSpd + ty * tanSpd + 1.2;
+      const vz = rz * (ca * outSpd + tx * tanSpd);
+      const col = CONFETTI_COLORS[(i + 1) % CONFETTI_COLORS.length];
+      spawnParticle(
+        x + rx * ca * rad,
+        y + sa * rad,
+        z + rz * ca * rad,
+        vx,
+        vy,
+        vz,
+        0.52 + Math.random() * 0.34,
+        0.92 + Math.random() * 0.45,
+        col
+      );
+    }
+  }
+
+  function spawnBarrelRollSparkle(x, y, z, accentIdx = 0) {
+    const col = CONFETTI_COLORS[accentIdx % CONFETTI_COLORS.length];
+    spawnParticle(
+      x,
+      y,
+      z,
+      (Math.random() - 0.5) * 3.4,
+      (Math.random() - 0.5) * 3.4 + 1.1,
+      (Math.random() - 0.5) * 3.4,
+      0.42 + Math.random() * 0.25,
+      0.72 + Math.random() * 0.36,
+      col
+    );
+  }
+
   function spawnCrashBurst(x, y, z, isWater) {
     if (isWater) {
       for (let i = 0; i < 36; i++) {
@@ -510,8 +558,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
             const first = collectedIds.values().next().value;
             collectedIds.delete(first);
           }
-          spawnBurst(r.x, r.y + bobY, r.z, 26, CONFETTI_COLORS, 1.05);
-          if (callbacks.onRingCollect) callbacks.onRingCollect();
+          const stylish = Boolean(planeState.isBarrelRolling);
+          spawnBurst(r.x, r.y + bobY, r.z, stylish ? 36 : 26, CONFETTI_COLORS, stylish ? 1.28 : 1.05);
+          if (callbacks.onRingCollect) callbacks.onRingCollect(stylish);
         }
       }
 
@@ -625,6 +674,8 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     resetCollected,
     setRunStarterRings,
     spawnBurst,
+    spawnBarrelRollBurst,
+    spawnBarrelRollSparkle,
     spawnCrashBurst,
     spawnParticle,
     spawnLeafFlutter,
