@@ -48,6 +48,7 @@ const hudBottom = document.getElementById('hud-bottom');
 const hudSpd = document.getElementById('hud-spd');
 const hudAlt = document.getElementById('hud-alt');
 const hudAltWrap = document.getElementById('hud-alt-wrap');
+const breezeTrack = document.getElementById('breeze-track');
 const breezeFill = document.getElementById('breeze-fill');
 const rollPillBtn = document.getElementById('roll-pill-btn');
 const rollFill = document.getElementById('roll-fill');
@@ -625,6 +626,12 @@ const game = createGame(canvas, {
     const breezeRatio = Math.max(0, Math.min(1, data.breeze));
     const breezeClipRight = ((1 - breezeRatio) * 100).toFixed(2);
     breezeFill.style.clipPath = `inset(0 ${breezeClipRight}% 0 0 round 999px)`;
+    const isExhausted = data.mode === 'playing' && Boolean(data.boostExhausted);
+    const isBoosting = data.mode === 'playing' && Boolean(data.isBoosting);
+    breezeTrack.classList.toggle('is-exhausted', isExhausted);
+    breezeTrack.classList.toggle('is-boosting', isBoosting);
+    touchBoostBtn.classList.toggle('is-exhausted', isExhausted);
+    touchBoostBtn.classList.toggle('is-boosting', isBoosting);
 
     const rollReady = typeof data.barrelRollReady === 'number' ? data.barrelRollReady : 1;
     const isRolling = Boolean(data.isBarrelRolling);

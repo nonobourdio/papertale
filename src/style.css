@@ -1578,6 +1578,12 @@ body {
   background: #e6e3f5;
   border: 2px solid var(--ink);
   overflow: hidden;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.breeze-track.is-exhausted {
+  border-color: var(--pink);
+  background: #ffe0ee;
 }
 
 .breeze-fill {
@@ -1593,6 +1599,16 @@ body {
   );
   clip-path: inset(0 0% 0 0 round 999px);
   transition: clip-path 0.08s linear;
+}
+
+.breeze-track.is-exhausted .breeze-fill {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--pink) 0px,
+    var(--pink) 8px,
+    #ffd1e6 8px,
+    #ffd1e6 16px
+  );
 }
 
 .roll-pill {
@@ -1720,6 +1736,18 @@ body {
 .touch-boost-btn {
   bottom: 18px;
   background: var(--star);
+}
+
+.touch-boost-btn.is-boosting {
+  background: var(--cyan);
+  transform: translate(2px, 2px) scale(0.96);
+}
+
+.touch-boost-btn.is-exhausted {
+  background: #ece8f6;
+  color: rgba(27, 21, 64, 0.56);
+  box-shadow: 2px 2px 0 0 var(--pink);
+  opacity: 0.85;
 }
 
 .touch-roll-btn {

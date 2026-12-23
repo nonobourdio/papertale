@@ -651,6 +651,9 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
   let currentModel = null;
   let flightStats = computeFlightStats(createDefaultProgress());
+  let boostBlend = 0;
+
+  const BOOST_START_THRESHOLD = 0.1;
 
   const state = {
     position: new THREE.Vector3(getRiverCenterX(0), 34, 0),
@@ -665,6 +668,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     isSkimming: false,
     isOverWater: false,
     isBoosting: false,
+    boostExhausted: false,
     inThermal: false,
     isBarrelRolling: false,
     barrelRollDir: 0,
@@ -728,11 +732,11 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
         modelRoot.rotation.z = flutter - steerInput * 0.065 + settleWobble;
         modelRoot.rotation.x =
-          Math.cos(state.elapsed * 2.6) * 0.012 + (state.isBoosting ? 0.035 : 0) + rollArc * 0.045;
+          Math.cos(state.elapsed * 2.6) * 0.012 + boostBlend * 0.035 + rollArc * 0.045;
         const flex =
           1.0 +
           Math.sin(state.elapsed * 6.5) * 0.01 +
-          (state.isBoosting ? 0.028 : 0) +
+          boostBlend * 0.028 +
           rollArc * 0.055;
         modelRoot.scale.set(flex, 1.0 / Math.sqrt(flex), 1.0 + rollArc * 0.04);
       }
@@ -750,14 +754,15 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     const ribbonOpacity =
       (0.34 +
         speedRatio * 0.32 +
-        (state.isBoosting ? 0.22 : 0) +
+        boostBlend * 0.22 +
         (state.surgeTimer > 0 ? 0.22 : 0) +
         rollArc * 0.32) *
       crashFade;
+    const ribbonBoostScale = Math.max(boostBlend, state.surgeTimer > 0 ? 1 : 0);
     const ribbonWidth =
       0.11 +
       speedRatio * 0.065 +
-      (state.isBoosting || state.surgeTimer > 0 ? 0.06 : 0) +
+      ribbonBoostScale * 0.06 +
       rollArc * 0.095;
 
     if (dt > 0) {
@@ -793,6 +798,8 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.crashed = false;
     state.crashTime = 0;
     state.isBoosting = false;
+    state.boostExhausted = false;
+    boostBlend = 0;
     state.isSkimming = false;
     state.inThermal = false;
     state.isBarrelRolling = false;
@@ -874,6 +881,8 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     if (mode === 'dead' || state.crashed) {
       state.crashTime += dt;
       state.isBoosting = false;
+      state.boostExhausted = false;
+      boostBlend = 0;
       state.isSkimming = false;
       state.isBarrelRolling = false;
       state.barrelRollAngle = 0;
@@ -968,18 +977,34 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     }
     state.pitch = THREE.MathUtils.clamp(state.pitch, -0.72, 0.54);
 
-    // Breeze boost tank (upgradeable capacity & regen)
-    const wantsBoost = mode === 'playing' && boostCmd && state.breeze > 0.03;
-    state.isBoosting = wantsBoost;
+    // Breeze boost tank (upgradeable capacity & regen) with empty lockout until button release
+    if (mode !== 'playing' || !boostCmd) {
+      state.boostExhausted = false;
+    }
+
+    const canContinueBoost = state.isBoosting && state.breeze > 0;
+    const canStartBoost = !state.boostExhausted && state.breeze >= BOOST_START_THRESHOLD;
+    const wantsBoost = mode === 'playing' && boostCmd && (canContinueBoost || canStartBoost);
+
     if (wantsBoost) {
       state.breeze = Math.max(0, state.breeze - flightStats.boostDrainRate * dt);
+      if (state.breeze <= 0) {
+        state.breeze = 0;
+        state.isBoosting = false;
+        state.boostExhausted = true;
+      } else {
+        state.isBoosting = true;
+      }
     } else {
+      state.isBoosting = false;
       const regen =
         flightStats.boostRegenRate +
         (state.isSkimming ? 0.22 : 0) +
         (state.inThermal ? 0.42 : 0);
       state.breeze = Math.min(1.0, state.breeze + regen * dt);
     }
+
+    boostBlend = THREE.MathUtils.lerp(boostBlend, state.isBoosting ? 1 : 0, 1 - Math.exp(-15 * dt));
 
     // Energy-conserving glider speed & lift
     const rollArc = state.isBarrelRolling ? Math.sin(state.barrelRollProgress * Math.PI) : 0;
@@ -988,7 +1013,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     const gravityAccel = -Math.sin(state.pitch) * 23.5;
     const drag = (state.speed - cruiseTarget) * 0.68;
     const boostThrust =
-      (wantsBoost ? flightStats.boostThrust : 0) +
+      boostBlend * flightStats.boostThrust +
       (state.surgeTimer > 0 ? 11.5 : 0) +
       rollArc * 6.5 * rollPower;
 
@@ -1016,7 +1041,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     const naturalSink =
       mode === 'home' ? 0 : -flightStats.sinkRate * (1.0 - speedLiftBonus * 0.45) * sinkDamping;
     const thermalLift = thermalStrength * 19.0 * flightStats.thermalLiftMul;
-    const boostLift = wantsBoost ? flightStats.boostLift : 0;
+    const boostLift = boostBlend * flightStats.boostLift;
     const rollLift = rollArc * 3.8 * rollPower;
     state.velocity.y += naturalSink + thermalLift + boostLift + rollLift;
 
@@ -1059,6 +1084,8 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
         state.crashSurface = state.isOverWater ? 'water' : 'ground';
         state.crashTime = 0;
         state.isBoosting = false;
+        state.boostExhausted = false;
+        boostBlend = 0;
         state.isSkimming = false;
         state.isBarrelRolling = false;
         state.barrelRollAngle = 0;

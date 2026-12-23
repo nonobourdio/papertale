@@ -290,6 +290,8 @@ export function createGame(canvas, uiCallbacks = {}) {
       barrelRollReady: plane.state.barrelRollReady,
       isBarrelRolling: plane.state.isBarrelRolling,
       barrelRollDir: plane.state.barrelRollDir,
+      isBoosting: plane.state.isBoosting,
+      boostExhausted: plane.state.boostExhausted,
       speed: Math.round(plane.state.speed),
       altitude: Math.max(0, Math.round(plane.state.altitudeAboveGround)),
       isSkimming: plane.state.isSkimming,
