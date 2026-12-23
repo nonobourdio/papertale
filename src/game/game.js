@@ -759,6 +759,8 @@ export function createGame(canvas, uiCallbacks = {}) {
   }
 
   window.addEventListener('resize', onResize);
+  document.addEventListener('fullscreenchange', onResize);
+  document.addEventListener('webkitfullscreenchange', onResize);
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   // Initial synchronous frame-0 setup so frame 1 is fully built
@@ -769,6 +771,8 @@ export function createGame(canvas, uiCallbacks = {}) {
   function dispose() {
     if (rafId) cancelAnimationFrame(rafId);
     window.removeEventListener('resize', onResize);
+    document.removeEventListener('fullscreenchange', onResize);
+    document.removeEventListener('webkitfullscreenchange', onResize);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     controls.dispose();
     audio.dispose();

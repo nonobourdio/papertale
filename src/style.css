@@ -465,7 +465,7 @@ body {
   justify-content: center;
   cursor: pointer;
   transform: rotate(-4deg);
-  transition: transform 0.35s var(--spring), box-shadow 0.25s ease;
+  transition: transform 0.35s var(--spring), box-shadow 0.25s ease, background-color 0.2s ease;
 }
 
 .sound-circle:hover {
@@ -474,6 +474,22 @@ body {
 
 .sound-circle:active {
   transform: rotate(0deg) scale(0.92);
+}
+
+.fullscreen-circle {
+  transform: rotate(4deg);
+}
+
+.fullscreen-circle:hover {
+  transform: rotate(-4deg) scale(1.08);
+}
+
+.fullscreen-circle:active {
+  transform: rotate(0deg) scale(0.92);
+}
+
+.fullscreen-circle.is-active {
+  background: var(--star);
 }
 
 /* ==========================================================================

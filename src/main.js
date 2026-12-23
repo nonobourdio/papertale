@@ -40,6 +40,10 @@ const soundBtn = document.getElementById('sound-btn');
 const soundIconOn = document.getElementById('sound-icon-on');
 const soundIconOff = document.getElementById('sound-icon-off');
 
+const fullscreenBtn = document.getElementById('fullscreen-btn');
+const fullscreenIconEnter = document.getElementById('fullscreen-icon-enter');
+const fullscreenIconExit = document.getElementById('fullscreen-icon-exit');
+
 const hudBottom = document.getElementById('hud-bottom');
 const hudSpd = document.getElementById('hud-spd');
 const hudAlt = document.getElementById('hud-alt');
@@ -147,6 +151,55 @@ function syncSoundIcons(muted) {
   soundBtn.setAttribute('aria-pressed', String(muted));
   soundIconOn.classList.toggle('hidden', muted);
   soundIconOff.classList.toggle('hidden', !muted);
+}
+
+const isFullscreenSupported = Boolean(
+  document.fullscreenEnabled ||
+    document.webkitFullscreenEnabled ||
+    document.documentElement.requestFullscreen ||
+    document.documentElement.webkitRequestFullscreen
+);
+
+function isFullscreenActive() {
+  return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+}
+
+function syncFullscreenUI() {
+  if (!isFullscreenSupported) {
+    fullscreenBtn.classList.add('hidden');
+    return;
+  }
+  const active = isFullscreenActive();
+  fullscreenBtn.setAttribute('aria-pressed', String(active));
+  fullscreenBtn.setAttribute('aria-label', active ? 'Exit fullscreen' : 'Enter fullscreen');
+  fullscreenBtn.title = active ? 'Exit fullscreen (F)' : 'Toggle fullscreen (F)';
+  fullscreenBtn.classList.toggle('is-active', active);
+  fullscreenIconEnter.classList.toggle('hidden', active);
+  fullscreenIconExit.classList.toggle('hidden', !active);
+}
+
+async function toggleFullscreen() {
+  if (!isFullscreenSupported) return;
+  game.playUiPop();
+  try {
+    if (isFullscreenActive()) {
+      if (document.exitFullscreen) {
+        await document.exitFullscreen();
+      } else if (document.webkitExitFullscreen) {
+        document.webkitExitFullscreen();
+      }
+    } else {
+      const target = document.documentElement;
+      if (target.requestFullscreen) {
+        await target.requestFullscreen();
+      } else if (target.webkitRequestFullscreen) {
+        target.webkitRequestFullscreen();
+      }
+    }
+  } catch {
+    showTextBubble('FULLSCREEN', 'Fullscreen was blocked by the browser.', 3200);
+  }
+  syncFullscreenUI();
 }
 
 function buildPlanePreviewSvg(plane) {
@@ -645,7 +698,16 @@ deathHomeBtn.addEventListener('click', () => {
 soundBtn.addEventListener('click', () => {
   const muted = game.toggleMute();
   syncSoundIcons(muted);
+  soundBtn.blur();
 });
+
+syncFullscreenUI();
+fullscreenBtn.addEventListener('click', () => {
+  toggleFullscreen();
+  fullscreenBtn.blur();
+});
+document.addEventListener('fullscreenchange', syncFullscreenUI);
+document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
 
 menuBtn.addEventListener('click', () => {
   if (game.getMode() === 'playing') game.pauseGame();
@@ -730,5 +792,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') {
     const muted = game.toggleMute();
     syncSoundIcons(muted);
+    return;
+  }
+
+  if (e.code === 'KeyF' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    toggleFullscreen();
   }
 });
