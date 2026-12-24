@@ -9,6 +9,7 @@ export function createControls(canvas, options = {}) {
 
   let invertPitch = Boolean(options.invertPitch);
   let mouseFollow = Boolean(options.mouseFollow);
+  const onDragChange = typeof options.onDragChange === 'function' ? options.onDragChange : null;
   let enabled = false;
 
   // Smoothed final analog axes + buffered barrel roll trigger
@@ -24,6 +25,7 @@ export function createControls(canvas, options = {}) {
   const drag = {
     active: false,
     pointerId: null,
+    pointerType: '',
     startX: 0,
     startY: 0,
     curX: 0,
@@ -51,6 +53,10 @@ export function createControls(canvas, options = {}) {
   let lastSteerSide = 1;
 
   const DRAG_MAX_RADIUS = 84;
+
+  function emitDrag() {
+    if (onDragChange) onDragChange(drag);
+  }
 
   function queueBarrelRoll(dir) {
     if (!enabled) return;
@@ -140,7 +146,10 @@ export function createControls(canvas, options = {}) {
 
   function onWindowBlur() {
     keys.clear();
+    const wasDragging = drag.active;
     drag.active = false;
+    drag.pointerId = null;
+    drag.pointerType = '';
     drag.steer = 0;
     drag.pitch = 0;
     boostButtonHeld = false;
@@ -149,6 +158,7 @@ export function createControls(canvas, options = {}) {
     input.barrelRollDir = 0;
     lastTapDir = 0;
     lastTapTime = 0;
+    if (wasDragging) emitDrag();
   }
 
   function onContextMenu(e) {
@@ -165,6 +175,7 @@ export function createControls(canvas, options = {}) {
     if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
     drag.active = true;
     drag.pointerId = e.pointerId;
+    drag.pointerType = e.pointerType || '';
     drag.startX = e.clientX;
     drag.startY = e.clientY;
     drag.curX = e.clientX;
@@ -172,6 +183,7 @@ export function createControls(canvas, options = {}) {
     drag.steer = 0;
     drag.pitch = 0;
     input.hasUserMoved = true;
+    emitDrag();
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch {
@@ -190,6 +202,7 @@ export function createControls(canvas, options = {}) {
       drag.steer = Math.max(-1, Math.min(1, dx / DRAG_MAX_RADIUS));
       // Dragging up on screen climbs by default (dy < 0 => pitch > 0)
       drag.pitch = Math.max(-1, Math.min(1, -dy / DRAG_MAX_RADIUS));
+      emitDrag();
       return;
     }
 
@@ -211,8 +224,10 @@ export function createControls(canvas, options = {}) {
     if (drag.active && e.pointerId === drag.pointerId) {
       drag.active = false;
       drag.pointerId = null;
+      drag.pointerType = '';
       drag.steer = 0;
       drag.pitch = 0;
+      emitDrag();
       try {
         canvas.releasePointerCapture(e.pointerId);
       } catch {
@@ -225,6 +240,7 @@ export function createControls(canvas, options = {}) {
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onWindowBlur);
   canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('lostpointercapture', onPointerUp);
   canvas.addEventListener('contextmenu', onContextMenu);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
@@ -290,7 +306,10 @@ export function createControls(canvas, options = {}) {
   function setEnabled(val) {
     enabled = val;
     if (!enabled) {
+      const wasDragging = drag.active;
       drag.active = false;
+      drag.pointerId = null;
+      drag.pointerType = '';
       drag.steer = 0;
       drag.pitch = 0;
       boostButtonHeld = false;
@@ -299,6 +318,7 @@ export function createControls(canvas, options = {}) {
       input.barrelRollDir = 0;
       lastTapDir = 0;
       lastTapTime = 0;
+      if (wasDragging) emitDrag();
     }
   }
 
@@ -328,6 +348,7 @@ export function createControls(canvas, options = {}) {
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onWindowBlur);
     canvas.removeEventListener('pointerdown', onPointerDown);
+    canvas.removeEventListener('lostpointercapture', onPointerUp);
     canvas.removeEventListener('contextmenu', onContextMenu);
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);

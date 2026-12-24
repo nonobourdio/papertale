@@ -1048,7 +1048,47 @@ let lastMilestoneToastAt = 0;
 let lastEnergyToastAt = 0;
 let energyRefillPopTimer = null;
 
+const DRAG_KNOB_MAX_RADIUS = 68;
+const DRAG_KNOB_SCALE = 0.9;
+let dragIndicatorActive = false;
+let dragOriginX = NaN;
+let dragOriginY = NaN;
+
+function updateDragJoystick(drag) {
+  const isTouchDrag =
+    Boolean(drag && drag.active) &&
+    (drag.pointerType === 'touch' || drag.pointerType === 'pen');
+
+  if (isTouchDrag) {
+    if (!dragIndicatorActive) {
+      dragIndicatorActive = true;
+      dragIndicator.classList.add('active');
+    }
+    if (drag.startX !== dragOriginX || drag.startY !== dragOriginY) {
+      dragOriginX = drag.startX;
+      dragOriginY = drag.startY;
+      dragIndicator.style.transform = `translate3d(${drag.startX}px, ${drag.startY}px, 0)`;
+    }
+    let dx = (drag.curX - drag.startX) * DRAG_KNOB_SCALE;
+    let dy = (drag.curY - drag.startY) * DRAG_KNOB_SCALE;
+    const dist = Math.hypot(dx, dy);
+    if (dist > DRAG_KNOB_MAX_RADIUS) {
+      const scale = DRAG_KNOB_MAX_RADIUS / dist;
+      dx *= scale;
+      dy *= scale;
+    }
+    dragKnob.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0)`;
+  } else if (dragIndicatorActive) {
+    dragIndicatorActive = false;
+    dragIndicator.classList.remove('active');
+  }
+}
+
 const game = createGame(canvas, {
+  onDragUpdate(drag) {
+    updateDragJoystick(drag);
+  },
+
   onModeChange(mode) {
     syncModeUI(mode);
   },
@@ -1255,17 +1295,6 @@ const game = createGame(canvas, {
     touchRollBtn.classList.toggle('is-recharging', !isRolling && rollReady < 0.999);
 
     syncHeaderTag(data);
-
-    if (data.drag && data.drag.active && isPlaying) {
-      dragIndicator.classList.add('active');
-      dragIndicator.style.left = `${data.drag.startX}px`;
-      dragIndicator.style.top = `${data.drag.startY}px`;
-      const dx = Math.max(-34, Math.min(34, (data.drag.curX - data.drag.startX) * 0.45));
-      const dy = Math.max(-34, Math.min(34, (data.drag.curY - data.drag.startY) * 0.45));
-      dragKnob.style.transform = `translate(${dx}px, ${dy}px)`;
-    } else {
-      dragIndicator.classList.remove('active');
-    }
   },
 });
 

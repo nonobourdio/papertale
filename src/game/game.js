@@ -154,6 +154,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   const controls = createControls(canvas, {
     invertPitch: prefs.invertPitch,
     mouseFollow: prefs.mouseFollow,
+    onDragChange: uiCallbacks.onDragUpdate,
   });
 
   // 5. Runtime State
