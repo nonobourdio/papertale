@@ -1,7 +1,6 @@
 # Papertale
 
-A cozy, stylized Three.js paper plane gliding game built with custom cel-shading, Ben-Day halftone shaders, depth-based comic ink outlines, seamlessly blending biomes, dynamic sky events, and a tactile comic-pop UI inspired by [mesq.me](https://mesq.me/).
-
+A cozy, stylized Three.js paper plane gliding game built with custom cel-shading, Ben-Day halftone shaders, depth-based comic ink outlines, seamlessly blending biomes, dynamic sky events, and a tactile comic-pop UI
 ## Features
 
 - **Custom Cel-Shading & Comic Print Shaders**: 3-band stylized cel lighting, rotated 28° screen-space halftone dots in shadows, dual cyan/hot-pink Fresnel rims, single-pass WebGL2 depth-outline post-processing, risograph chromatic offset, radial anime speed-lines, and subtle print grain.
