@@ -53,7 +53,13 @@ const THERMAL_FRAGMENT_SHADER = /* glsl */ `
 
 const RING_HALO_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldPos;
+  varying vec3 vTint;
   void main() {
+    #ifdef USE_INSTANCING_COLOR
+      vTint = instanceColor.rgb;
+    #else
+      vTint = vec3(1.0);
+    #endif
     vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
@@ -63,12 +69,13 @@ const RING_HALO_VERTEX_SHADER = /* glsl */ `
 const RING_HALO_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uColor;
   varying vec3 vWorldPos;
+  varying vec3 vTint;
   void main() {
     float horizDist = length(vWorldPos.xz - cameraPosition.xz);
     float distFade = 1.0 - smoothstep(90.0, 188.0, horizDist);
-    float alpha = 0.28 * distFade;
+    float alpha = 0.3 * distFade;
     if (alpha < 0.008) discard;
-    gl_FragColor = vec4(uColor, alpha);
+    gl_FragColor = vec4(uColor * vTint, alpha);
     #include <colorspace_fragment>
   }
 `;
@@ -78,6 +85,11 @@ const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3();
 const _euler = new THREE.Euler();
+
+const GOLD_RING_COLOR = new THREE.Color('#ffd23a');
+const ROLL_RING_COLOR = new THREE.Color('#ff4fa6');
+const GOLD_HALO_COLOR = new THREE.Color('#62e3ff');
+const ROLL_HALO_COLOR = new THREE.Color('#ff73c6');
 
 const CONFETTI_COLORS = [
   new THREE.Color('#ffd23a'),
@@ -102,31 +114,32 @@ const ENERGY_COLORS = [
 ];
 
 /**
- * Manages cel-shaded golden wind rings, comic cyan/cream thermal updrafts,
- * and a high-capacity pooled InstancedMesh particle system shared with world events.
+ * Manages cel-shaded golden wind rings (and hot-pink Barrel Roll target rings),
+ * comic cyan/cream thermal updrafts, and a high-capacity pooled InstancedMesh particle system.
+ * Supports both handcrafted Level Course mode and procedural Endless mode.
  */
 export function createCollectiblesSystem(scene, sharedUniforms) {
   const group = new THREE.Group();
   scene.add(group);
 
-  // 1. Pop-Yellow Cel-Shaded Wind Rings + Electric Cyan/Cream Inner Halos
-  const outerRingGeo = new THREE.TorusGeometry(4.2, 0.22, 7, 22);
+  // 1. Pop-Yellow / Hot-Pink Cel-Shaded Wind Rings + Electric Cyan/Pink Inner Halos
+  const outerRingGeo = new THREE.TorusGeometry(4.2, 0.24, 7, 22);
   const outerRingMat = createCelMaterial(sharedUniforms, {
-    color: '#ffd23a',
+    color: '#ffffff',
     emissive: '#ffb81c',
-    emissiveIntensity: 0.36,
+    emissiveIntensity: 0.28,
     rimStrength: 0.65,
     specularStrength: 0.45,
     halftoneScale: 5.0,
-    halftoneAmount: 0.32,
+    halftoneAmount: 0.3,
   });
 
-  const innerHaloGeo = new THREE.RingGeometry(3.45, 3.98, 22);
+  const innerHaloGeo = new THREE.RingGeometry(3.42, 3.98, 22);
   const innerHaloMat = new THREE.ShaderMaterial({
     vertexShader: RING_HALO_VERTEX_SHADER,
     fragmentShader: RING_HALO_FRAGMENT_SHADER,
     uniforms: {
-      uColor: { value: new THREE.Color('#62e3ff') },
+      uColor: { value: new THREE.Color('#ffffff') },
     },
     transparent: true,
     side: THREE.DoubleSide,
@@ -137,6 +150,13 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   const innerHalosMesh = new THREE.InstancedMesh(innerHaloGeo, innerHaloMat, MAX_RINGS);
   outerRingsMesh.frustumCulled = false;
   innerHalosMesh.frustumCulled = false;
+  // Pre-allocate instanceColor attributes before first render so shaders compile once cleanly
+  for (let i = 0; i < MAX_RINGS; i++) {
+    outerRingsMesh.setColorAt(i, GOLD_RING_COLOR);
+    innerHalosMesh.setColorAt(i, GOLD_HALO_COLOR);
+  }
+  if (outerRingsMesh.instanceColor) outerRingsMesh.instanceColor.needsUpdate = true;
+  if (innerHalosMesh.instanceColor) innerHalosMesh.instanceColor.needsUpdate = true;
   outerRingsMesh.count = 0;
   innerHalosMesh.count = 0;
   group.add(outerRingsMesh);
@@ -377,14 +397,75 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     }
   }
 
+  function spawnVictoryBurst(x, y, z) {
+    spawnBurst(x, y, z, 46, CONFETTI_COLORS, 1.45);
+    spawnBurst(x, y + 2.2, z, 28, ENERGY_COLORS, 1.15);
+  }
+
   const activeRings = [];
   const starterRings = [];
   const activeThermals = [];
   const collectedIds = new Set();
 
+  let courseMode = false;
   let currentCenterCX = Infinity;
   let currentCenterCZ = Infinity;
   let skimEmitTimer = 0;
+
+  function syncThermalMatrices() {
+    for (let i = 0; i < activeThermals.length; i++) {
+      const th = activeThermals[i];
+      _pos.set(th.x, th.y, th.z);
+      _quat.identity();
+      _scale.set(1, 1, 1);
+      _mat.compose(_pos, _quat, _scale);
+      thermalsMesh.setMatrixAt(i, _mat);
+    }
+    thermalsMesh.count = activeThermals.length;
+    thermalsMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  function setCourseData(courseRings, courseThermals) {
+    courseMode = true;
+    collectedIds.clear();
+    starterRings.length = 0;
+    activeRings.length = 0;
+    activeThermals.length = 0;
+
+    for (let i = 0; i < courseRings.length && activeRings.length < MAX_RINGS; i++) {
+      const r = courseRings[i];
+      activeRings.push({
+        ...r,
+        collected: false,
+        collectAnim: 0,
+      });
+    }
+    for (let i = 0; i < courseThermals.length && activeThermals.length < MAX_THERMALS; i++) {
+      activeThermals.push({ ...courseThermals[i] });
+    }
+    syncThermalMatrices();
+  }
+
+  function clearCourseData() {
+    courseMode = false;
+    collectedIds.clear();
+    starterRings.length = 0;
+    activeRings.length = 0;
+    activeThermals.length = 0;
+    currentCenterCX = Infinity;
+    currentCenterCZ = Infinity;
+    thermalsMesh.count = 0;
+    outerRingsMesh.count = 0;
+    innerHalosMesh.count = 0;
+  }
+
+  function getNextUncollectedRing() {
+    if (!courseMode) return null;
+    for (let i = 0; i < activeRings.length; i++) {
+      if (!activeRings[i].collected) return activeRings[i];
+    }
+    return null;
+  }
 
   function setRunStarterRings(startX, startY, startZ) {
     starterRings.length = 0;
@@ -406,6 +487,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
         z: wz,
         yaw: 0,
         phase: i * 1.1,
+        style: 'gold',
         collected: false,
         collectAnim: 0,
       });
@@ -478,6 +560,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
             z: wz,
             yaw,
             phase: hash2D(cx + i, cz, 107) * Math.PI * 2,
+            style: 'gold',
             collected: false,
             collectAnim: 0,
           });
@@ -501,16 +584,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       }
     }
 
-    for (let i = 0; i < activeThermals.length; i++) {
-      const th = activeThermals[i];
-      _pos.set(th.x, th.y, th.z);
-      _quat.identity();
-      _scale.set(1, 1, 1);
-      _mat.compose(_pos, _quat, _scale);
-      thermalsMesh.setMatrixAt(i, _mat);
-    }
-    thermalsMesh.count = activeThermals.length;
-    thermalsMesh.instanceMatrix.needsUpdate = true;
+    syncThermalMatrices();
   }
 
   function resetCollected() {
@@ -525,12 +599,14 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     const py = planeState.position.y;
     const pz = planeState.position.z;
 
-    const cx = Math.round(px / CHUNK_SIZE);
-    const cz = Math.round(pz / CHUNK_SIZE);
-    if (cx !== currentCenterCX || cz !== currentCenterCZ) {
-      currentCenterCX = cx;
-      currentCenterCZ = cz;
-      rebuildForGrid(cx, cz);
+    if (!courseMode) {
+      const cx = Math.round(px / CHUNK_SIZE);
+      const cz = Math.round(pz / CHUNK_SIZE);
+      if (cx !== currentCenterCX || cz !== currentCenterCZ) {
+        currentCenterCX = cx;
+        currentCenterCZ = cz;
+        rebuildForGrid(cx, cz);
+      }
     }
 
     // Check thermals
@@ -563,6 +639,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
 
     // Animate & check golden coin wind rings (respects Ring Magnet upgrade radius!)
     const catchSq = ringCatchRadius * ringCatchRadius;
+    const nextTargetRing = courseMode ? getNextUncollectedRing() : null;
     let visibleRingIdx = 0;
     for (let i = 0; i < activeRings.length; i++) {
       const r = activeRings[i];
@@ -578,37 +655,45 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
         if (dx * dx + dy * dy + dz * dz < catchSq) {
           r.collected = true;
           r.collectAnim = 0.01;
-          collectedIds.add(r.id);
-          if (collectedIds.size > 400) {
-            const first = collectedIds.values().next().value;
-            collectedIds.delete(first);
+          if (!courseMode) {
+            collectedIds.add(r.id);
+            if (collectedIds.size > 400) {
+              const first = collectedIds.values().next().value;
+              collectedIds.delete(first);
+            }
           }
           const stylish = Boolean(planeState.isBarrelRolling);
           spawnBurst(r.x, r.y + bobY, r.z, stylish ? 36 : 26, CONFETTI_COLORS, stylish ? 1.28 : 1.05);
-          if (callbacks.onRingCollect) callbacks.onRingCollect(stylish);
+          if (callbacks.onRingCollect) callbacks.onRingCollect(stylish, r);
         }
       }
 
       const bobY = Math.sin(elapsedTime * 1.7 + r.phase) * 0.75;
+      const isNext = nextTargetRing === r && !r.collected;
+      const nextPulse = isNext ? 1.08 + Math.sin(elapsedTime * 5.2) * 0.07 : 1.0;
       const scaleVal = r.collected
         ? 1.0 + r.collectAnim * 0.85
-        : 1.0 + Math.sin(elapsedTime * 2.8 + r.phase) * 0.04;
+        : nextPulse * (1.0 + Math.sin(elapsedTime * 2.8 + r.phase) * 0.04);
       const shrinkFade = r.collected ? Math.max(0.001, 1.0 - r.collectAnim) : 1.0;
 
       _pos.set(r.x, r.y + bobY, r.z);
-      _euler.set(0, r.yaw, elapsedTime * 0.5 + r.phase, 'YXZ');
+      _euler.set(0, r.yaw, elapsedTime * (r.style === 'roll' ? 1.15 : 0.5) + r.phase, 'YXZ');
       _quat.setFromEuler(_euler);
       _scale.set(scaleVal, scaleVal, scaleVal * shrinkFade);
       _mat.compose(_pos, _quat, _scale);
 
       outerRingsMesh.setMatrixAt(visibleRingIdx, _mat);
       innerHalosMesh.setMatrixAt(visibleRingIdx, _mat);
+      outerRingsMesh.setColorAt(visibleRingIdx, r.style === 'roll' ? ROLL_RING_COLOR : GOLD_RING_COLOR);
+      innerHalosMesh.setColorAt(visibleRingIdx, r.style === 'roll' ? ROLL_HALO_COLOR : GOLD_HALO_COLOR);
       visibleRingIdx++;
     }
     outerRingsMesh.count = visibleRingIdx;
     innerHalosMesh.count = visibleRingIdx;
     outerRingsMesh.instanceMatrix.needsUpdate = true;
     innerHalosMesh.instanceMatrix.needsUpdate = true;
+    if (outerRingsMesh.instanceColor) outerRingsMesh.instanceColor.needsUpdate = true;
+    if (innerHalosMesh.instanceColor) innerHalosMesh.instanceColor.needsUpdate = true;
 
     // Risk-reward ground/water skim spray
     if (planeState.isSkimming && mode === 'playing') {
@@ -698,7 +783,11 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     update,
     resetCollected,
     setRunStarterRings,
+    setCourseData,
+    clearCourseData,
+    getNextUncollectedRing,
     spawnBurst,
+    spawnVictoryBurst,
     spawnBarrelRollBurst,
     spawnBarrelRollSparkle,
     spawnCrashBurst,

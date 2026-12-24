@@ -346,6 +346,32 @@ export function createAudioEngine() {
     playTone(880.0, 0.11, 0.62, 0.11, 'sine', true);
   }
 
+  function playLevelVictoryFanfare(stars = 1) {
+    if (!ctx || muted || ctx.state !== 'running') return;
+    const notes = [440.0, 587.33, 739.99, 880.0, 1174.66];
+    notes.forEach((f, i) => {
+      playTone(f, 0.12, 1.1, i * 0.068, i % 2 === 0 ? 'triangle' : 'sine', true);
+    });
+    if (stars >= 2) {
+      playTone(1318.51, 0.085, 1.0, 0.36, 'sine', true);
+    }
+    if (stars >= 3) {
+      playTone(1479.98, 0.09, 1.2, 0.43, 'triangle', true);
+      playTone(1760.0, 0.075, 1.3, 0.5, 'sine', true);
+    }
+  }
+
+  function playTutorialStepCheck() {
+    if (!ctx || muted || ctx.state !== 'running') return;
+    playTone(587.33, 0.085, 0.34, 0.0, 'triangle', true);
+    playTone(880.0, 0.095, 0.48, 0.06, 'sine', true);
+  }
+
+  function playCountdownTick(urgent = false) {
+    if (!ctx || muted || ctx.state !== 'running') return;
+    playTone(urgent ? 880.0 : 659.25, urgent ? 0.08 : 0.055, 0.12, 0, 'triangle', false);
+  }
+
   function update(dt, planeState, mode, thermalStrength) {
     if (!ctx || !initialized) return;
 
@@ -418,6 +444,9 @@ export function createAudioEngine() {
     playLeafRustle,
     playEnergyDepleted,
     playEnergyRecovered,
+    playLevelVictoryFanfare,
+    playTutorialStepCheck,
+    playCountdownTick,
     setMuted,
     isMuted,
     dispose,

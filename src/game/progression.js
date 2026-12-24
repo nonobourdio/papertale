@@ -1,4 +1,5 @@
 import { BIOMES, BIOME_ORDER } from './biomes.js';
+import { LEVELS, LEVEL_MAP, getNextLevel } from './levels.js';
 
 const PROGRESS_STORAGE_KEY = 'papertale_progression_v1';
 
@@ -124,7 +125,7 @@ export const PLANES = {
 
 /**
  * Persistent stat upgrades available in the shop.
- * Upgrading lets the player glide further in a single run to unlock higher biomes.
+ * Upgrading makes clearing harder levels & earning 3-star Par Times much smoother.
  */
 export const UPGRADE_ORDER = ['glide', 'speed', 'breeze', 'magnet'];
 
@@ -140,7 +141,7 @@ export const UPGRADES = {
   speed: {
     id: 'speed',
     name: 'Paper Fold',
-    shortDesc: 'Higher launch altitude & faster cruise speed to cover more meters.',
+    shortDesc: 'Higher launch altitude & faster cruise speed to smash Par Times.',
     maxLevel: 5,
     costs: [8, 18, 36, 68, 120],
     formatBonus: (lvl) => (lvl === 0 ? 'Base speed' : `+${(lvl * 2.2).toFixed(1)} spd · +${lvl * 3}m launch`),
@@ -169,6 +170,11 @@ export function createDefaultProgress() {
     bestMeters: 0,
     totalRuns: 0,
     totalRings: 0,
+    playMode: 'level', // 'level' | 'endless'
+    selectedLevelId: LEVELS[0].id,
+    highestUnlockedLevel: 1,
+    unlockAllPreview: false,
+    levelStats: {},
     selectedBiome: 'cobalt',
     unlockedBiomes: ['cobalt'],
     equippedPlane: 'classic',
@@ -180,6 +186,62 @@ export function createDefaultProgress() {
       magnet: 0,
     },
   };
+}
+
+export function isLevelUnlocked(progress, level) {
+  if (!level) return false;
+  if (progress.unlockAllPreview) return true;
+  return level.number <= (progress.highestUnlockedLevel || 1);
+}
+
+export function getLevelRecord(progress, levelId) {
+  const rec = progress.levelStats && progress.levelStats[levelId];
+  return (
+    rec || {
+      completed: false,
+      stars: 0,
+      bestTime: null,
+      bestRings: 0,
+      bestRollCatches: 0,
+      attempts: 0,
+    }
+  );
+}
+
+export function getTotalStars(progress) {
+  let sum = 0;
+  if (!progress.levelStats) return 0;
+  for (const lvl of LEVELS) {
+    const rec = progress.levelStats[lvl.id];
+    if (rec && rec.stars) sum += Math.min(3, Math.max(0, rec.stars));
+  }
+  return sum;
+}
+
+export function getMaxStars() {
+  return LEVELS.length * 3;
+}
+
+export function getCompletedLevelCount(progress) {
+  let count = 0;
+  if (!progress.levelStats) return 0;
+  for (const lvl of LEVELS) {
+    if (progress.levelStats[lvl.id]?.completed) count++;
+  }
+  return count;
+}
+
+export function syncBiomesFromLevels(progress) {
+  const newlyUnlocked = [];
+  for (const lvl of LEVELS) {
+    if (lvl.number <= (progress.highestUnlockedLevel || 1)) {
+      if (BIOMES[lvl.biome] && !progress.unlockedBiomes.includes(lvl.biome)) {
+        progress.unlockedBiomes.push(lvl.biome);
+        newlyUnlocked.push(BIOMES[lvl.biome]);
+      }
+    }
+  }
+  return newlyUnlocked;
 }
 
 export function loadProgress() {
@@ -194,7 +256,6 @@ export function loadProgress() {
       : ['cobalt'];
 
     const bestMeters = Math.max(0, Math.floor(Number(parsed.bestMeters) || 0));
-    // Reconcile biome unlocks in case bestMeters already exceeds a milestone
     for (const id of BIOME_ORDER) {
       if (bestMeters >= BIOMES[id].unlockMeters && !unlockedBiomes.includes(id)) {
         unlockedBiomes.push(id);
@@ -223,17 +284,62 @@ export function loadProgress() {
       }
     }
 
-    return {
+    // Sanitize level campaign stats
+    const levelStats = {};
+    let highestUnlockedLevel = Math.max(
+      1,
+      Math.min(LEVELS.length, Math.floor(Number(parsed.highestUnlockedLevel) || 1))
+    );
+    if (parsed.levelStats && typeof parsed.levelStats === 'object') {
+      for (const lvl of LEVELS) {
+        const rawRec = parsed.levelStats[lvl.id];
+        if (!rawRec || typeof rawRec !== 'object') continue;
+        const completed = Boolean(rawRec.completed);
+        const stars = completed ? Math.max(1, Math.min(3, Math.floor(Number(rawRec.stars) || 1))) : 0;
+        const bestTime =
+          typeof rawRec.bestTime === 'number' && Number.isFinite(rawRec.bestTime) && rawRec.bestTime > 0
+            ? rawRec.bestTime
+            : null;
+        levelStats[lvl.id] = {
+          completed,
+          stars,
+          bestTime,
+          bestRings: Math.max(0, Math.floor(Number(rawRec.bestRings) || 0)),
+          bestRollCatches: Math.max(0, Math.floor(Number(rawRec.bestRollCatches) || 0)),
+          attempts: Math.max(0, Math.floor(Number(rawRec.attempts) || 0)),
+        };
+        if (completed && lvl.number + 1 > highestUnlockedLevel) {
+          highestUnlockedLevel = Math.min(LEVELS.length, lvl.number + 1);
+        }
+      }
+    }
+
+    const unlockAllPreview = Boolean(parsed.unlockAllPreview);
+    const candidateLevel = LEVEL_MAP[parsed.selectedLevelId];
+    const selectedLevelId =
+      candidateLevel && (unlockAllPreview || candidateLevel.number <= highestUnlockedLevel)
+        ? candidateLevel.id
+        : LEVELS[0].id;
+
+    const progress = {
       coins: Math.max(0, Math.floor(Number(parsed.coins) || 0)),
       bestMeters,
       totalRuns: Math.max(0, Math.floor(Number(parsed.totalRuns) || 0)),
       totalRings: Math.max(0, Math.floor(Number(parsed.totalRings) || 0)),
+      playMode: parsed.playMode === 'endless' ? 'endless' : 'level',
+      selectedLevelId,
+      highestUnlockedLevel,
+      unlockAllPreview,
+      levelStats,
       selectedBiome,
       unlockedBiomes,
       equippedPlane,
       ownedPlanes,
       upgrades,
     };
+
+    syncBiomesFromLevels(progress);
+    return progress;
   } catch {
     return def;
   }
@@ -247,6 +353,57 @@ export function saveProgress(progress) {
   }
 }
 
+/**
+ * Records a successful level clear, awards first-clear & new-star bonus coins,
+ * unlocks the next level & its biome, and returns reward details for the Victory UI.
+ */
+export function recordLevelCompletion(progress, level, stats, starResult) {
+  const prev = getLevelRecord(progress, level.id);
+  const isFirstClear = !prev.completed;
+  const prevStars = prev.stars || 0;
+  const newStars = Math.max(prevStars, starResult.stars);
+  const starsGained = Math.max(0, newStars - prevStars);
+
+  const firstClearBonus = isFirstClear ? level.clearReward : 0;
+  const starBonus = starsGained * level.starReward;
+  const totalBonusCoins = firstClearBonus + starBonus;
+
+  const isBestTime = prev.bestTime === null || stats.time < prev.bestTime;
+  progress.levelStats[level.id] = {
+    completed: true,
+    stars: newStars,
+    bestTime: isBestTime ? stats.time : prev.bestTime,
+    bestRings: Math.max(prev.bestRings || 0, stats.rings),
+    bestRollCatches: Math.max(prev.bestRollCatches || 0, stats.rollCatches),
+    attempts: (prev.attempts || 0) + 1,
+  };
+
+  progress.coins += totalBonusCoins;
+
+  const nextLevel = getNextLevel(level.id);
+  let unlockedNextLevel = null;
+  if (nextLevel && nextLevel.number > (progress.highestUnlockedLevel || 1)) {
+    progress.highestUnlockedLevel = nextLevel.number;
+    unlockedNextLevel = nextLevel;
+  }
+
+  const unlockedBiomes = syncBiomesFromLevels(progress);
+
+  return {
+    isFirstClear,
+    isBestTime,
+    prevStars,
+    earnedStars: starResult.stars,
+    bestStars: newStars,
+    starsGained,
+    firstClearBonus,
+    starBonus,
+    totalBonusCoins,
+    unlockedNextLevel,
+    unlockedBiomes,
+  };
+}
+
 export function getUpgradeCost(upgradeId, currentLevel) {
   const def = UPGRADES[upgradeId];
   if (!def || currentLevel >= def.maxLevel) return null;
@@ -254,7 +411,7 @@ export function getUpgradeCost(upgradeId, currentLevel) {
 }
 
 export function isBiomeUnlocked(progress, biomeId) {
-  return progress.unlockedBiomes.includes(biomeId);
+  return Boolean(progress.unlockAllPreview) || progress.unlockedBiomes.includes(biomeId);
 }
 
 export function getNextLockedBiome(progress) {
@@ -284,7 +441,6 @@ export function checkBiomeUnlocksForMeters(meters, progress) {
 
 /**
  * Computes live physics & collection stats from equipped plane + upgrade levels.
- * Base (Lv 0 Classic) glides comfortably ~300-450m; upgrades & planes push runs to 2,500m+.
  */
 export function computeFlightStats(progress) {
   const plane = PLANES[progress.equippedPlane] || PLANES.classic;

@@ -651,6 +651,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
   let currentModel = null;
   let flightStats = computeFlightStats(createDefaultProgress());
+  let levelMods = { energyDrainScale: 1.0, sinkScale: 1.0 };
   let boostBlend = 0;
 
   const BOOST_START_THRESHOLD = 0.1;
@@ -714,6 +715,13 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
   function setFlightStats(nextStats) {
     if (nextStats) flightStats = nextStats;
+  }
+
+  function setLevelModifiers(mods) {
+    levelMods = {
+      energyDrainScale: mods && typeof mods.energyDrainScale === 'number' ? mods.energyDrainScale : 1.0,
+      sinkScale: mods && typeof mods.sinkScale === 'number' ? mods.sinkScale : 1.0,
+    };
   }
 
   function syncTransform(dt, steerInput) {
@@ -798,24 +806,23 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     }
   }
 
-  function findSafeSpawnY(wx, wz, clearance) {
+  function findSafeSpawnY(wx, wz, clearance, yaw = 0) {
     let maxGround = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
-    // Sample ahead along -Z so spawn always clears upcoming ridges cleanly
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    // Sample ahead along launch heading so spawn always clears upcoming ridges cleanly
     for (let step = 1; step <= 4; step++) {
-      const g = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz - step * 18));
+      const g = Math.max(WATER_LEVEL, getTerrainHeight(wx + fx * step * 18, wz + fz * step * 18));
       if (g > maxGround) maxGround = g;
     }
-    return Math.max(26, maxGround + clearance);
+    return Math.max(24, maxGround + clearance);
   }
 
-  function resetForBiome(anchorX = 0, anchorZ = 0, isRunStart = false) {
-    const wx = anchorX === 0 && anchorZ === 0 ? getRiverCenterX(0) : anchorX;
-    const wz = anchorZ;
-    const clearance = isRunStart ? flightStats.launchHeight : 24;
-    const spawnY = findSafeSpawnY(wx, wz, clearance);
+  function applySpawnState(wx, wz, yaw, clearance, isRunStart) {
+    const spawnY = findSafeSpawnY(wx, wz, clearance, yaw);
 
     state.position.set(wx, spawnY, wz);
-    state.yaw = 0;
+    state.yaw = yaw;
     state.pitch = -0.03;
     state.roll = 0;
     state.speed = isRunStart ? flightStats.launchSpeed : 26;
@@ -854,6 +861,23 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     syncTransform(0, 0);
     leftTrail.reset(_leftTipWorld);
     rightTrail.reset(_rightTipWorld);
+  }
+
+  function resetForBiome(anchorX = 0, anchorZ = 0, isRunStart = false) {
+    const wx = anchorX === 0 && anchorZ === 0 ? getRiverCenterX(0) : anchorX;
+    const wz = anchorZ;
+    const clearance = isRunStart ? flightStats.launchHeight : 24;
+    applySpawnState(wx, wz, 0, clearance, isRunStart);
+  }
+
+  function resetForCourse(spawn = {}, isRunStart = true) {
+    const wx = typeof spawn.x === 'number' ? spawn.x : getRiverCenterX(0);
+    const wz = typeof spawn.z === 'number' ? spawn.z : 0;
+    const yaw = typeof spawn.yaw === 'number' ? spawn.yaw : 0;
+    // Allow level's spawn clearance while still respecting Speed/Glide launch upgrades slightly
+    const upgradeBonus = isRunStart ? Math.max(0, (flightStats.launchHeight - 25.0) * 0.45) : 0;
+    const clearance = (spawn.clearance || 22) + upgradeBonus;
+    applySpawnState(wx, wz, yaw, clearance, isRunStart);
   }
 
   function tryStartBarrelRoll(dir = 1) {
@@ -979,6 +1003,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     let steer = 0;
     let pitchCmd = 0;
     let boostCmd = false;
+    const isAutoMode = mode === 'home' || mode === 'victory';
 
     if (mode === 'home') {
       // Smooth showcase autopilot high over the selected biome
@@ -998,6 +1023,17 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       );
       const targetY = Math.max(28, groundAhead + 20) + Math.sin(state.elapsed * 0.45) * 4.0;
       pitchCmd = THREE.MathUtils.clamp((targetY - state.position.y) * 0.075, -0.35, 0.48);
+    } else if (mode === 'victory') {
+      // Joyful celebratory glide past the Finish Gate while the camera orbits
+      steer = Math.sin(state.elapsed * 0.9) * 0.28;
+      const fx = -Math.sin(state.yaw);
+      const fz = -Math.cos(state.yaw);
+      const groundAhead = Math.max(
+        WATER_LEVEL,
+        getTerrainHeight(state.position.x + fx * 30, state.position.z + fz * 30)
+      );
+      const targetY = Math.max(30, groundAhead + 24);
+      pitchCmd = THREE.MathUtils.clamp((targetY - state.position.y) * 0.08, -0.18, 0.42);
     } else if (mode === 'playing') {
       steer = input.steer;
       pitchCmd = input.pitch;
@@ -1012,7 +1048,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       const counterSteering = steer * state.roll > 0.01;
       rollRate = (counterSteering ? 6.8 : 4.6) * handling;
     } else {
-      rollRate = mode === 'home' ? 2.6 : 0.55;
+      rollRate = isAutoMode ? 2.6 : 0.55;
     }
     state.roll = THREE.MathUtils.lerp(state.roll, targetRoll, 1 - Math.exp(-rollRate * dt));
     state.yaw += state.roll * 0.62 * dt - steer * 0.52 * handling * dt;
@@ -1049,7 +1085,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     // Flight Energy & Pitch Control:
     // - With energy > 0: player can steer up freely, spending energy when climbing & lightly during flight
     // - At energy == 0: upward steering is locked out and the plane pitches down & falls until hitting a circle
-    if (mode === 'home') {
+    if (isAutoMode) {
       state.energy = 1.0;
       state.isEnergyDepleted = false;
       state.isClimbingWithEnergy = false;
@@ -1059,7 +1095,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       if (Math.abs(pitchCmd) > 0.02) {
         state.pitch += pitchCmd * 1.38 * handling * dt;
       } else {
-        state.pitch = THREE.MathUtils.lerp(state.pitch, -0.04, 1 - Math.exp(-1.6 * dt));
+        state.pitch = THREE.MathUtils.lerp(state.pitch, mode === 'victory' ? 0.04 : -0.04, 1 - Math.exp(-1.6 * dt));
       }
     } else if (mode === 'playing') {
       const hasEnergy = state.energy > 0.001;
@@ -1100,6 +1136,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
         if (state.isBoosting) {
           energyDrain += flightStats.energyBoostDrain;
         }
+        energyDrain *= levelMods.energyDrainScale;
 
         state.isClimbingWithEnergy = wantsClimb || state.pitch > 0.05;
         state.energy = Math.max(0, state.energy - energyDrain * dt);
@@ -1137,7 +1174,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     // Energy-conserving glider speed & lift
     const rollArc = state.isBarrelRolling ? Math.sin(state.barrelRollProgress * Math.PI) : 0;
     const rollPower = state.barrelRollPowered ? 1.0 : 0.48;
-    const cruiseTarget = mode === 'home' ? 26.5 : flightStats.cruiseSpeed;
+    const cruiseTarget = isAutoMode ? 26.5 : flightStats.cruiseSpeed;
     const rawGravityAccel = -Math.sin(state.pitch) * 23.5;
     const gravityAccel = state.isEnergyDepleted ? rawGravityAccel * 0.45 : rawGravityAccel;
     const drag = (state.speed - cruiseTarget) * (state.isEnergyDepleted ? 0.95 : 0.68);
@@ -1150,7 +1187,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.speed = THREE.MathUtils.clamp(
       state.speed,
       flightStats.minSpeed,
-      mode === 'home' ? 36.0 : flightStats.maxSpeed
+      isAutoMode ? 36.0 : flightStats.maxSpeed
     );
 
     _euler.set(state.pitch, state.yaw, 0, 'YXZ');
@@ -1168,7 +1205,9 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     const speedLiftBonus = THREE.MathUtils.clamp((state.speed - 22) / 30, 0, 0.55);
     const sinkDamping = state.isEnergyDepleted ? 1.0 : 1.0 - rollArc * 0.85;
     const naturalSink =
-      mode === 'home' ? 0 : -flightStats.sinkRate * (1.0 - speedLiftBonus * 0.45) * sinkDamping;
+      isAutoMode
+        ? 0
+        : -flightStats.sinkRate * levelMods.sinkScale * (1.0 - speedLiftBonus * 0.45) * sinkDamping;
     const fallRamp = THREE.MathUtils.clamp(state.outOfEnergyTime / 1.0, 0, 1);
     const energyFallSink =
       mode === 'playing' && state.isEnergyDepleted ? -(3.0 + fallRamp * 4.2) : 0;
@@ -1200,8 +1239,8 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.altitudeAboveGround = state.position.y - surfaceY;
     state.isSkimming = mode === 'playing' && state.altitudeAboveGround < 4.0 && state.altitudeAboveGround > 0.9;
 
-    if (mode === 'home') {
-      // Showcase autopilot never crashes
+    if (isAutoMode) {
+      // Showcase / victory autopilot never crashes
       const safeFloor = surfaceY + 12.0;
       if (state.position.y < safeFloor) {
         state.position.y = safeFloor;
@@ -1258,7 +1297,9 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     update,
     setPlaneDef,
     setFlightStats,
+    setLevelModifiers,
     resetForBiome,
+    resetForCourse,
     tryStartBarrelRoll,
     onBarrelRollRingCatch,
     triggerRingSurge,

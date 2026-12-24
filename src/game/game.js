@@ -8,6 +8,15 @@ import {
   updateAtmosphereFromWeights,
 } from './biomes.js';
 import {
+  CHAPTERS,
+  LEVELS,
+  buildLevelCourse,
+  evaluateLevelStars,
+  getLevelById,
+  getNextLevel,
+} from './levels.js';
+import { createLevelCourseVisuals } from './levelCourse.js';
+import {
   PLANES,
   PLANE_ORDER,
   UPGRADES,
@@ -15,10 +24,16 @@ import {
   canAffordAnyShopItem,
   checkBiomeUnlocksForMeters,
   computeFlightStats,
+  getCompletedLevelCount,
+  getLevelRecord,
+  getMaxStars,
   getNextLockedBiome,
+  getTotalStars,
   getUpgradeCost,
   isBiomeUnlocked,
+  isLevelUnlocked,
   loadProgress,
+  recordLevelCompletion,
   saveProgress,
 } from './progression.js';
 import { createSharedCelUniforms, syncSharedCelUniforms } from './shaders/celMaterial.js';
@@ -50,20 +65,25 @@ function savePrefs(prefs) {
   }
 }
 
+// Pre-allocated module-level scratch vectors (zero per-frame heap allocations)
 const _forward = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _lookGoal = new THREE.Vector3();
 const _currentLook = new THREE.Vector3();
 const _wingLeft = new THREE.Vector3();
 const _wingRight = new THREE.Vector3();
+const _wpTarget = new THREE.Vector3();
+const _wpCamSpace = new THREE.Vector3();
+const _wpNdc = new THREE.Vector3();
 const _biomeWeights = { cobalt: 1, sakura: 0, mint: 0, starlight: 0, dominant: 'cobalt' };
 
 /**
  * Main Papertale Three.js engine orchestrator:
+ * - Level campaign system (5 Flight School intro levels + 10 sample courses across 4 biomes)
+ * - Optional Endless / Free Flight mode across unlocked biomes
  * - Custom cel-shading + Ben-Day halftone + comic ink outline post-processing pipeline
- * - Four unlockable vibrant comic biomes selectable from Home Menu with scaling coin rates
- * - Golden wind rings (coins) + spiraling thermal updrafts
- * - Ground/water crash death flow, single-run meter milestones, and Paper Hangar shop upgrades
+ * - Golden wind rings + hot-pink Barrel Roll rings + spiraling thermals + 3D Finish Gates
+ * - Paper Hangar shop upgrades & unlockable origami planes
  */
 export function createGame(canvas, uiCallbacks = {}) {
   const prefs = {
@@ -77,7 +97,8 @@ export function createGame(canvas, uiCallbacks = {}) {
 
   const progress = loadProgress();
   let flightStats = computeFlightStats(progress);
-  let activeBiomeId = progress.selectedBiome;
+  let activeLevel = getLevelById(progress.selectedLevelId);
+  let activeBiomeId = progress.playMode === 'level' ? activeLevel.biome : progress.selectedBiome;
   setLockedBiome(activeBiomeId);
 
   // 1. Renderer setup (exact vibrant sRGB output, zero ACES desaturation of neon cyan/pink)
@@ -122,12 +143,13 @@ export function createGame(canvas, uiCallbacks = {}) {
   }
   applyQuality();
 
-  // 4. World, Sky, Paper Plane, Collectibles, Audio & Controls
+  // 4. World, Sky, Paper Plane, Collectibles, Level Course Visuals, Audio & Controls
   const sky = createSkySystem(scene, atmosphere, sharedUniforms);
   const world = createWorld(scene, atmosphere, sharedUniforms);
   const plane = createPaperPlane(scene, sharedUniforms, PLANES[progress.equippedPlane]);
   plane.setFlightStats(flightStats);
   const collectibles = createCollectiblesSystem(scene, sharedUniforms);
+  const levelVisuals = createLevelCourseVisuals(scene, sharedUniforms);
   const audio = createAudioEngine();
   const controls = createControls(canvas, {
     invertPitch: prefs.invertPitch,
@@ -135,8 +157,11 @@ export function createGame(canvas, uiCallbacks = {}) {
   });
 
   // 5. Runtime State
-  let mode = 'home'; // 'home' | 'playing' | 'paused' | 'dead'
+  let mode = 'home'; // 'home' | 'playing' | 'paused' | 'dead' | 'victory'
+  let activeCourse = null;
+
   let runCoins = 0;
+  let runRingCoins = 0;
   let runRings = 0;
   let runRollCatches = 0;
   let runMeters = 0;
@@ -145,9 +170,36 @@ export function createGame(canvas, uiCallbacks = {}) {
   let runUnlockedBiomes = [];
   let runCrashSurface = 'ground';
   let runCrashOutOfEnergy = false;
+  let runFailReason = 'crash'; // 'crash' | 'timeout'
   let adDoubled = false;
   let runBestNotified = false;
   let initialBestBeforeRun = progress.bestMeters;
+
+  // Per-level runtime state
+  let levelTime = 0;
+  let levelCourseDist = 0;
+  let levelProgressRatio = 0;
+  let levelDistToGate = 0;
+  let levelHintIdx = -1;
+  let lastCountdownSec = -1;
+  let offCourseWarnAt = -999;
+  let levelUsedSteer = false;
+  let levelUsedClimb = false;
+  let levelUsedThermal = false;
+  let levelUsedBoost = false;
+  let levelUsedRoll = false;
+  const completedTutorialSteps = new Set();
+  let lastVictorySummary = null;
+
+  const waypointHud = {
+    visible: false,
+    kind: 'ring', // 'ring' | 'roll' | 'gate'
+    distance: 0,
+    screenX: 0.5,
+    screenY: 0.5,
+    offscreen: false,
+    angle: 0,
+  };
 
   let elapsedTime = 0;
   let treeBrushCooldown = 0;
@@ -163,17 +215,30 @@ export function createGame(canvas, uiCallbacks = {}) {
   let camRoll = 0;
   let pausedNeedsRender = false;
 
+  function isLevelMode() {
+    return progress.playMode !== 'endless';
+  }
+
   function getCoinsPerRing() {
     const b = BIOMES[activeBiomeId] || BIOMES.cobalt;
     return b.coinValue + (flightStats.bonusCoinsPerRing || 0);
   }
 
   function cloneProgress() {
+    const levelStatsCopy = {};
+    for (const [k, v] of Object.entries(progress.levelStats || {})) {
+      levelStatsCopy[k] = { ...v };
+    }
     return {
       ...progress,
+      levelStats: levelStatsCopy,
       unlockedBiomes: [...progress.unlockedBiomes],
       ownedPlanes: [...progress.ownedPlanes],
       upgrades: { ...progress.upgrades },
+      totalStars: getTotalStars(progress),
+      maxStars: getMaxStars(),
+      completedLevels: getCompletedLevelCount(progress),
+      totalLevels: LEVELS.length,
       canAffordShop: canAffordAnyShopItem(progress),
       nextLockedBiome: getNextLockedBiome(progress),
       coinsPerRing: getCoinsPerRing(),
@@ -181,9 +246,148 @@ export function createGame(canvas, uiCallbacks = {}) {
     };
   }
 
+  function getTutorialChecklist() {
+    if (!isLevelMode() || !activeLevel || !activeLevel.tutorialSteps) return null;
+    return activeLevel.tutorialSteps.map((step) => ({
+      id: step.id,
+      label: step.label,
+      done: completedTutorialSteps.has(step.id),
+    }));
+  }
+
+  function evaluateTutorialSteps(justFinished = false) {
+    if (!isLevelMode() || !activeLevel || !activeLevel.tutorialSteps) return;
+    let changed = false;
+
+    for (const step of activeLevel.tutorialSteps) {
+      if (completedTutorialSteps.has(step.id)) continue;
+      let met = false;
+      switch (step.check) {
+        case 'moved':
+          met = levelUsedSteer;
+          break;
+        case 'climbed':
+          met = levelUsedClimb;
+          break;
+        case 'thermal':
+          met = levelUsedThermal;
+          break;
+        case 'boosted':
+          met = levelUsedBoost;
+          break;
+        case 'rolled':
+          met = levelUsedRoll;
+          break;
+        case 'rings':
+          met = runRings >= (step.target || 1);
+          break;
+        case 'rollCatches':
+          met = runRollCatches >= (step.target || 1);
+          break;
+        case 'finish':
+          met = justFinished;
+          break;
+        default:
+          break;
+      }
+
+      if (met) {
+        completedTutorialSteps.add(step.id);
+        changed = true;
+        if (!justFinished) {
+          audio.playTutorialStepCheck();
+        }
+      }
+    }
+
+    if (changed && uiCallbacks.onTutorialUpdate) {
+      uiCallbacks.onTutorialUpdate(getTutorialChecklist());
+    }
+  }
+
+  function getForwardTargetRing() {
+    if (!activeCourse) return null;
+    const rings = activeCourse.rings;
+    for (let i = 0; i < rings.length; i++) {
+      const r = rings[i];
+      if (!r.collected && r.dist >= levelCourseDist - 2) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  function updateWaypointHud(nextRing) {
+    if (!isLevelMode() || !activeCourse || mode !== 'playing') {
+      waypointHud.visible = false;
+      return;
+    }
+
+    const fg = activeCourse.finishGate;
+    const target = nextRing || fg;
+    const kind = nextRing ? (nextRing.style === 'roll' ? 'roll' : 'ring') : 'gate';
+
+    _wpTarget.set(target.x, target.y, target.z);
+    const dist = plane.state.position.distanceTo(_wpTarget);
+
+    // Transform into camera space to detect targets behind camera reliably
+    _wpCamSpace.copy(_wpTarget).applyMatrix4(camera.matrixWorldInverse);
+    const behind = _wpCamSpace.z > -0.5;
+
+    _wpNdc.copy(_wpTarget).project(camera);
+    let sx = _wpNdc.x * 0.5 + 0.5;
+    let sy = -_wpNdc.y * 0.5 + 0.5;
+
+    if (behind) {
+      sx = 1.0 - sx;
+      sy = sy < 0.5 ? 0.92 : 0.92;
+      // Push to nearest horizontal edge based on camera-space X
+      sx = _wpCamSpace.x >= 0 ? 0.94 : 0.06;
+    }
+
+    const marginX = 0.08;
+    const marginTop = 0.14;
+    const marginBottom = 0.82;
+    const offscreen =
+      behind || sx < marginX || sx > 1 - marginX || sy < marginTop || sy > marginBottom;
+
+    let clampedX = sx;
+    let clampedY = sy;
+    if (offscreen) {
+      const dx = sx - 0.5;
+      const dy = sy - 0.5;
+      const maxDx = 0.5 - marginX;
+      const maxDy = dy < 0 ? 0.5 - marginTop : marginBottom - 0.5;
+      const scale = Math.max(
+        Math.abs(dx) / Math.max(0.01, maxDx),
+        Math.abs(dy) / Math.max(0.01, maxDy),
+        1.0
+      );
+      clampedX = THREE.MathUtils.clamp(0.5 + dx / scale, marginX, 1 - marginX);
+      clampedY = THREE.MathUtils.clamp(0.5 + dy / scale, marginTop, marginBottom);
+    }
+
+    waypointHud.visible = true;
+    waypointHud.kind = kind;
+    waypointHud.distance = Math.max(0, Math.round(dist));
+    waypointHud.screenX = clampedX;
+    waypointHud.screenY = clampedY;
+    waypointHud.offscreen = offscreen;
+    waypointHud.angle = Math.atan2(sy - 0.5, sx - 0.5);
+  }
+
   function getRunSummary() {
+    const levelMode = isLevelMode();
     return {
+      playMode: progress.playMode,
+      isLevelMode: levelMode,
+      level: levelMode ? activeLevel : null,
+      levelProgressPct: levelMode ? Math.round(levelProgressRatio * 100) : 0,
+      levelTotalRings: levelMode && activeCourse ? activeCourse.rings.length : 0,
+      levelTime,
+      failReason: runFailReason,
       runCoins,
+      runRingCoins,
       runRings,
       runRollCatches,
       runMeters,
@@ -200,21 +404,31 @@ export function createGame(canvas, uiCallbacks = {}) {
     };
   }
 
+  function getVictorySummary() {
+    return lastVictorySummary;
+  }
+
   function emitProgress() {
     if (uiCallbacks.onProgressChange) {
       uiCallbacks.onProgressChange(cloneProgress());
     }
   }
 
-  function handleRingCollect(isBarrelRollCatch = false) {
+  function handleRingCollect(isBarrelRollCatch = false, ringRef = null) {
     const stylish = Boolean(isBarrelRollCatch || plane.state.isBarrelRolling);
     const bonus = stylish ? 1 : 0;
     const gained = getCoinsPerRing() + bonus;
     runCoins += gained;
+    runRingCoins += gained;
     runRings += 1;
     runStreak += 1;
 
-    // Trigger base ring surge & energy refill before adding stylish barrel-roll bonus
+    // Sync collected flag back to activeCourse.rings so waypoint advances cleanly
+    if (activeCourse && ringRef && typeof ringRef.index === 'number') {
+      const cr = activeCourse.rings[ringRef.index];
+      if (cr) cr.collected = true;
+    }
+
     const surgeInfo = plane.triggerRingSurge();
     if (stylish) {
       runRollCatches += 1;
@@ -240,6 +454,8 @@ export function createGame(canvas, uiCallbacks = {}) {
       chromaticPulse + (stylish ? 0.78 : 0.55) + (surgeInfo.wasDepleted ? 0.25 : 0)
     );
 
+    evaluateTutorialSteps(false);
+
     if (uiCallbacks.onCoinCollect) {
       uiCallbacks.onCoinCollect({
         runCoins,
@@ -263,28 +479,105 @@ export function createGame(canvas, uiCallbacks = {}) {
     emitHud(true);
   }
 
-  function handlePlayerCrash() {
-    if (mode !== 'playing') return;
-    mode = 'dead';
-    runCrashSurface = plane.state.crashSurface || 'ground';
-    runCrashOutOfEnergy = Boolean(plane.state.isEnergyDepleted);
+  function handleLevelComplete() {
+    if (mode !== 'playing' || !activeLevel || !activeCourse) return;
+    mode = 'victory';
     controls.setEnabled(false);
+    evaluateTutorialSteps(true);
 
-    const p = plane.state.position;
-    collectibles.spawnCrashBurst(p.x, p.y, p.z, runCrashSurface === 'water');
-    audio.playCrash(runCrashSurface === 'water');
+    const fg = activeCourse.finishGate;
+    collectibles.spawnVictoryBurst(fg.x, fg.y, fg.z);
     chromaticPulse = 1.0;
 
+    const finishStats = {
+      rings: runRings,
+      totalRings: activeCourse.rings.length,
+      rollCatches: runRollCatches,
+      time: levelTime,
+      finishEnergy: plane.state.energy,
+    };
+
+    const starResult = evaluateLevelStars(activeLevel, finishStats);
+    const rewards = recordLevelCompletion(progress, activeLevel, finishStats, starResult);
+    runCoins += rewards.totalBonusCoins;
     progress.totalRuns += 1;
     if (runMeters > progress.bestMeters) {
       progress.bestMeters = runMeters;
-      runNewBest = true;
     }
-    const lateUnlocks = checkBiomeUnlocksForMeters(runMeters, progress);
-    if (lateUnlocks.length > 0) {
-      for (const b of lateUnlocks) {
-        if (!runUnlockedBiomes.some((u) => u.id === b.id)) {
-          runUnlockedBiomes.push(b);
+    saveProgress(progress);
+
+    audio.playLevelVictoryFanfare(starResult.stars);
+
+    const nextLevel = getNextLevel(activeLevel.id);
+    lastVictorySummary = {
+      level: activeLevel,
+      biome: BIOMES[activeLevel.biome],
+      nextLevel,
+      time: levelTime,
+      rings: runRings,
+      totalRings: activeCourse.rings.length,
+      rollCatches: runRollCatches,
+      finishEnergyPct: Math.round(plane.state.energy * 100),
+      stars: starResult.stars,
+      criteria: starResult.criteria,
+      ringCoins: runRingCoins,
+      firstClearBonus: rewards.firstClearBonus,
+      starBonus: rewards.starBonus,
+      totalBonusCoins: rewards.totalBonusCoins,
+      totalRunCoins: runCoins,
+      totalCoins: progress.coins,
+      isFirstClear: rewards.isFirstClear,
+      isBestTime: rewards.isBestTime,
+      starsGained: rewards.starsGained,
+      unlockedNextLevel: rewards.unlockedNextLevel,
+      unlockedBiomes: rewards.unlockedBiomes,
+      adDoubled,
+      canAffordShop: canAffordAnyShopItem(progress),
+    };
+
+    emitProgress();
+    emitHud(true);
+    if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
+    if (uiCallbacks.onLevelComplete) uiCallbacks.onLevelComplete(lastVictorySummary);
+  }
+
+  function handlePlayerFail(reason = 'crash') {
+    if (mode !== 'playing') return;
+    mode = 'dead';
+    runFailReason = reason;
+    runCrashSurface = reason === 'timeout' ? 'time' : (plane.state.crashSurface || 'ground');
+    runCrashOutOfEnergy = reason === 'crash' && Boolean(plane.state.isEnergyDepleted);
+    controls.setEnabled(false);
+
+    const p = plane.state.position;
+    if (reason === 'crash') {
+      collectibles.spawnCrashBurst(p.x, p.y, p.z, runCrashSurface === 'water');
+      audio.playCrash(runCrashSurface === 'water');
+    } else {
+      audio.playEnergyDepleted();
+    }
+    chromaticPulse = 1.0;
+
+    progress.totalRuns += 1;
+    if (isLevelMode() && activeLevel) {
+      const rec = getLevelRecord(progress, activeLevel.id);
+      progress.levelStats[activeLevel.id] = {
+        ...rec,
+        attempts: (rec.attempts || 0) + 1,
+      };
+    }
+
+    if (!isLevelMode()) {
+      if (runMeters > progress.bestMeters) {
+        progress.bestMeters = runMeters;
+        runNewBest = true;
+      }
+      const lateUnlocks = checkBiomeUnlocksForMeters(runMeters, progress);
+      if (lateUnlocks.length > 0) {
+        for (const b of lateUnlocks) {
+          if (!runUnlockedBiomes.some((u) => u.id === b.id)) {
+            runUnlockedBiomes.push(b);
+          }
         }
       }
     }
@@ -301,13 +594,25 @@ export function createGame(canvas, uiCallbacks = {}) {
     if (!force && hudThrottle < 0.05) return;
     hudThrottle = 0;
 
+    const levelMode = isLevelMode();
     const nextLocked = getNextLockedBiome(progress);
     uiCallbacks.onHudUpdate({
       mode,
+      playMode: progress.playMode,
+      isLevelMode: levelMode,
+      level: levelMode ? activeLevel : null,
+      levelTime,
+      levelTimeLimit: levelMode && activeLevel ? activeLevel.timeLimit : null,
+      levelParTime: levelMode && activeLevel ? activeLevel.parTime : null,
+      levelTotalRings: levelMode && activeCourse ? activeCourse.rings.length : 0,
+      levelProgressRatio,
+      levelDistToGate: Math.max(0, Math.round(levelDistToGate)),
+      waypoint: waypointHud,
       runCoins,
       totalCoins: progress.coins,
       coinsPerRing: getCoinsPerRing(),
       runRings,
+      runRollCatches,
       runMeters,
       bestMeters: Math.max(progress.bestMeters, runMeters),
       nextLockedBiome: nextLocked,
@@ -337,15 +642,20 @@ export function createGame(canvas, uiCallbacks = {}) {
     const pPos = plane.state.position;
     plane.getForward(_forward);
 
-    if (mode === 'home') {
-      const orbitAngle = Math.sin(elapsedTime * 0.24) * 0.42;
-      const dist = 10.2;
+    if (mode === 'home' || mode === 'victory') {
+      const orbitAngle =
+        mode === 'victory'
+          ? elapsedTime * 0.42
+          : Math.sin(elapsedTime * 0.24) * 0.42;
+      const dist = mode === 'victory' ? 11.2 : 10.2;
       const sideX = Math.sin(plane.state.yaw + orbitAngle + 0.36) * dist;
       const sideZ = Math.cos(plane.state.yaw + orbitAngle + 0.36) * dist;
 
-      _camGoal.set(pPos.x + sideX, pPos.y + 3.2, pPos.z + sideZ);
-      _lookGoal.copy(pPos).addScaledVector(_forward, 7.5);
-      _lookGoal.y -= 0.5;
+      _camGoal.set(pPos.x + sideX, pPos.y + (mode === 'victory' ? 3.8 : 3.2), pPos.z + sideZ);
+      const camGround = Math.max(WATER_LEVEL, getTerrainHeight(_camGoal.x, _camGoal.z));
+      if (_camGoal.y < camGround + 2.6) _camGoal.y = camGround + 2.6;
+      _lookGoal.copy(pPos).addScaledVector(_forward, mode === 'victory' ? 3.5 : 7.5);
+      _lookGoal.y -= 0.4;
 
       if (!cameraInitialized) {
         camera.position.copy(_camGoal);
@@ -498,7 +808,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       }
     }
 
-    // 1. Collectibles (Golden Coin Rings + Spiraling Thermals; barrel roll expands vortex catch radius!)
+    // 1. Collectibles (Golden Coin Rings + Hot-Pink Roll Rings + Spiraling Thermals)
     const effectiveCatchRadius =
       flightStats.ringCatchRadius + (plane.state.isBarrelRolling ? 3.5 : 0);
     const thermalStrength = collectibles.update(
@@ -513,8 +823,11 @@ export function createGame(canvas, uiCallbacks = {}) {
     // 2. Paper Plane physics & crash detection
     plane.update(dt, input, mode, thermalStrength);
 
+    let nextCourseRing = null;
+
     if (mode === 'playing') {
       if (startedBarrelRollDir !== 0) {
+        levelUsedRoll = true;
         audio.init();
         audio.playBarrelRoll(startedBarrelRollDir);
         collectibles.spawnBarrelRollBurst(
@@ -531,6 +844,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       }
 
       if (plane.state.isBarrelRolling) {
+        levelUsedRoll = true;
         rollSparkleTimer += dt;
         if (rollSparkleTimer >= 0.045) {
           rollSparkleTimer = 0;
@@ -541,6 +855,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       }
 
       if (plane.state.isBoosting && !lastBoostState) {
+        levelUsedBoost = true;
         audio.playSoftGust(1.14);
         chromaticPulse = Math.max(chromaticPulse, 0.42);
       }
@@ -556,11 +871,70 @@ export function createGame(canvas, uiCallbacks = {}) {
         wasEnergyDepleted = false;
       }
 
-      // Single-run meter counter & live biome milestone unlocks
-      const nextMeters = Math.floor(plane.state.distanceFlown);
-      if (nextMeters !== runMeters) {
-        runMeters = nextMeters;
+      runMeters = Math.floor(plane.state.distanceFlown);
 
+      // Level-Mode Course Logic (Timer, Progress, Tutorials, Hints, Finish Gate)
+      if (isLevelMode() && activeCourse && activeLevel) {
+        levelTime += dt;
+
+        if (Math.abs(input.steer) > 0.14) levelUsedSteer = true;
+        if (input.pitch > 0.14 || plane.state.isClimbingWithEnergy) levelUsedClimb = true;
+        if (thermalStrength > 0.14) levelUsedThermal = true;
+        if (plane.state.isBoosting) levelUsedBoost = true;
+
+        const sp = activeCourse.spine;
+        const relX = plane.state.position.x - sp.startX;
+        const relZ = plane.state.position.z - sp.startZ;
+        levelCourseDist = relX * sp.fwdX + relZ * sp.fwdZ;
+        const lateralDist = Math.abs(relX * sp.rightX + relZ * sp.rightZ);
+        levelProgressRatio = THREE.MathUtils.clamp(levelCourseDist / Math.max(1, sp.totalDist), 0, 1);
+
+        const fg = activeCourse.finishGate;
+        levelDistToGate = Math.hypot(
+          plane.state.position.x - fg.x,
+          plane.state.position.y - fg.y,
+          plane.state.position.z - fg.z
+        );
+
+        evaluateTutorialSteps(false);
+
+        // Distance-triggered contextual course hints (Flight School intro levels)
+        if (activeLevel.courseHints && activeLevel.courseHints.length > 0) {
+          for (let i = levelHintIdx + 1; i < activeLevel.courseHints.length; i++) {
+            const h = activeLevel.courseHints[i];
+            if (levelCourseDist >= h.dist) {
+              levelHintIdx = i;
+              if (uiCallbacks.onCourseHint) uiCallbacks.onCourseHint(h);
+            }
+          }
+        }
+
+        // Gentle off-course warning if player strays far laterally or overshoots gate
+        if (
+          (lateralDist > 210 || levelCourseDist > sp.totalDist + 115) &&
+          elapsedTime - offCourseWarnAt > 8.0
+        ) {
+          offCourseWarnAt = elapsedTime;
+          if (uiCallbacks.onOffCourseWarning) uiCallbacks.onOffCourseWarning();
+        }
+
+        // Timed Level countdown & timeout fail check
+        if (activeLevel.timeLimit) {
+          const remaining = activeLevel.timeLimit - levelTime;
+          if (remaining <= 0) {
+            handlePlayerFail('timeout');
+          } else if (remaining <= 5.5) {
+            const ceilSec = Math.ceil(remaining);
+            if (ceilSec !== lastCountdownSec && ceilSec >= 1 && ceilSec <= 5) {
+              lastCountdownSec = ceilSec;
+              audio.playCountdownTick(ceilSec <= 2);
+            }
+          }
+        }
+
+        nextCourseRing = getForwardTargetRing();
+      } else {
+        // Endless Mode live biome milestone unlocks & best distance tracking
         const unlockedNow = checkBiomeUnlocksForMeters(runMeters, progress);
         if (unlockedNow.length > 0) {
           saveProgress(progress);
@@ -585,9 +959,21 @@ export function createGame(canvas, uiCallbacks = {}) {
         }
       }
 
-      if (plane.state.crashed) {
-        handlePlayerCrash();
+      if (plane.state.crashed && mode === 'playing') {
+        handlePlayerFail('crash');
       }
+    }
+
+    // Update 3D Finish Gate, guide chevrons, next-ring marker & gate-crossing check
+    const crossedFinish = levelVisuals.update(
+      dt,
+      elapsedTime,
+      plane.state.position,
+      nextCourseRing,
+      mode
+    );
+    if (crossedFinish && mode === 'playing' && isLevelMode()) {
+      handleLevelComplete();
     }
 
     checkTreetopBrush(dt);
@@ -599,10 +985,12 @@ export function createGame(canvas, uiCallbacks = {}) {
     syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
     scene.background.copy(atmosphere.fogColor);
 
-    // 4. Update Sky, World, Camera & Procedural Audio
+    // 4. Update Sky, World, Camera, Waypoint Projection & Procedural Audio
     sky.update(dt, plane.state.position, atmosphere);
     world.update(elapsedTime, plane.state.position, atmosphere);
     updateCamera(dt);
+    camera.updateMatrixWorld();
+    updateWaypointHud(nextCourseRing);
     audio.update(dt, plane.state, mode, thermalStrength);
 
     // 5. Reactive Comic Post-Process Effects
@@ -647,6 +1035,10 @@ export function createGame(canvas, uiCallbacks = {}) {
     const b = BIOMES[biomeId] || BIOMES.cobalt;
     activeBiomeId = b.id;
     setLockedBiome(b.id);
+    activeCourse = null;
+    levelVisuals.clear();
+    collectibles.clearCourseData();
+    plane.setLevelModifiers(null);
 
     plane.resetForBiome(b.anchorX, b.anchorZ, isRunStart);
     sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
@@ -666,8 +1058,34 @@ export function createGame(canvas, uiCallbacks = {}) {
     cameraInitialized = false;
   }
 
+  function applyLevelToWorld(level) {
+    const b = BIOMES[level.biome] || BIOMES.cobalt;
+    activeBiomeId = b.id;
+    setLockedBiome(b.id);
+
+    // Build course AFTER locking biome so terrain heights match this level's biome!
+    activeCourse = buildLevelCourse(level);
+    plane.setLevelModifiers(level.mods || null);
+    plane.resetForCourse(activeCourse.spawn, true);
+
+    sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
+    updateAtmosphereFromWeights(atmosphere, _biomeWeights, 1.0, null);
+    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
+    scene.background.copy(atmosphere.fogColor);
+
+    world.forceRebuild(plane.state.position);
+    collectibles.setCourseData(activeCourse.rings, activeCourse.thermals);
+    levelVisuals.setCourse(activeCourse);
+
+    levelCourseDist = 0;
+    levelProgressRatio = 0;
+    levelDistToGate = activeCourse.finishGate.dist;
+    cameraInitialized = false;
+  }
+
   function resetRunCounters() {
     runCoins = 0;
+    runRingCoins = 0;
     runRings = 0;
     runRollCatches = 0;
     runMeters = 0;
@@ -676,15 +1094,38 @@ export function createGame(canvas, uiCallbacks = {}) {
     runUnlockedBiomes = [];
     runCrashSurface = 'ground';
     runCrashOutOfEnergy = false;
+    runFailReason = 'crash';
     adDoubled = false;
     runBestNotified = false;
     initialBestBeforeRun = progress.bestMeters;
+
+    levelTime = 0;
+    levelCourseDist = 0;
+    levelProgressRatio = 0;
+    levelDistToGate = 0;
+    levelHintIdx = -1;
+    lastCountdownSec = -1;
+    offCourseWarnAt = -999;
+    levelUsedSteer = false;
+    levelUsedClimb = false;
+    levelUsedThermal = false;
+    levelUsedBoost = false;
+    levelUsedRoll = false;
+    completedTutorialSteps.clear();
+    lastVictorySummary = null;
+    waypointHud.visible = false;
+
     rollSparkleTimer = 0;
     lastBoostState = false;
     wasEnergyDepleted = false;
   }
 
-  function startFlight({ muted } = {}) {
+  function startLevel(levelId = progress.selectedLevelId, { muted } = {}) {
+    const targetLevel = getLevelById(levelId);
+    if (!isLevelUnlocked(progress, targetLevel)) {
+      return { ok: false, reason: 'locked' };
+    }
+
     if (typeof muted === 'boolean') {
       audio.setMuted(muted);
     }
@@ -692,6 +1133,43 @@ export function createGame(canvas, uiCallbacks = {}) {
       audio.init();
       audio.playSoftGust(1.08);
     }
+
+    progress.playMode = 'level';
+    progress.selectedLevelId = targetLevel.id;
+    activeLevel = targetLevel;
+    saveProgress(progress);
+
+    flightStats = computeFlightStats(progress);
+    plane.setFlightStats(flightStats);
+    resetRunCounters();
+    applyLevelToWorld(activeLevel);
+
+    mode = 'playing';
+    controls.input.hasUserMoved = false;
+    controls.setEnabled(true);
+    chromaticPulse = 0.6;
+    lastTimestamp = performance.now();
+
+    if (uiCallbacks.onTutorialUpdate) {
+      uiCallbacks.onTutorialUpdate(getTutorialChecklist());
+    }
+    emitProgress();
+    emitHud(true);
+    if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
+    return { ok: true, level: activeLevel };
+  }
+
+  function startEndless({ muted } = {}) {
+    if (typeof muted === 'boolean') {
+      audio.setMuted(muted);
+    }
+    if (!audio.isMuted()) {
+      audio.init();
+      audio.playSoftGust(1.08);
+    }
+
+    progress.playMode = 'endless';
+    saveProgress(progress);
 
     flightStats = computeFlightStats(progress);
     plane.setFlightStats(flightStats);
@@ -704,12 +1182,28 @@ export function createGame(canvas, uiCallbacks = {}) {
     chromaticPulse = 0.6;
     lastTimestamp = performance.now();
 
+    if (uiCallbacks.onTutorialUpdate) uiCallbacks.onTutorialUpdate(null);
+    emitProgress();
     emitHud(true);
     if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
+    return { ok: true };
+  }
+
+  function startFlight(opts = {}) {
+    if (progress.playMode === 'endless') {
+      return startEndless(opts);
+    }
+    return startLevel(progress.selectedLevelId, opts);
+  }
+
+  function startNextLevel() {
+    const next = getNextLevel(activeLevel.id);
+    if (!next) return { ok: false, reason: 'no_next' };
+    return startLevel(next.id);
   }
 
   function restartRun() {
-    startFlight();
+    return startFlight();
   }
 
   function pauseGame() {
@@ -737,10 +1231,65 @@ export function createGame(canvas, uiCallbacks = {}) {
     mode = 'home';
     resetRunCounters();
     controls.setEnabled(false);
-    applyBiomeToWorld(progress.selectedBiome, false);
+    const previewBiome = isLevelMode() ? activeLevel.biome : progress.selectedBiome;
+    applyBiomeToWorld(previewBiome, false);
+    if (uiCallbacks.onTutorialUpdate) uiCallbacks.onTutorialUpdate(null);
     emitProgress();
     emitHud(true);
     if (uiCallbacks.onModeChange) uiCallbacks.onModeChange(mode);
+  }
+
+  function selectLevel(levelId) {
+    const lvl = getLevelById(levelId);
+    if (!lvl) return { ok: false, reason: 'invalid' };
+    if (!isLevelUnlocked(progress, lvl)) {
+      return { ok: false, reason: 'locked', requiredLevel: lvl.number - 1 };
+    }
+    progress.playMode = 'level';
+    progress.selectedLevelId = lvl.id;
+    activeLevel = lvl;
+    saveProgress(progress);
+
+    audio.init();
+    audio.playBiomeChord();
+    if (mode === 'home') {
+      applyBiomeToWorld(lvl.biome, false);
+    }
+    chromaticPulse = 0.55;
+
+    emitProgress();
+    emitHud(true);
+    return { ok: true, level: lvl };
+  }
+
+  function setPlayMode(nextMode) {
+    const normalized = nextMode === 'endless' ? 'endless' : 'level';
+    progress.playMode = normalized;
+    saveProgress(progress);
+
+    audio.init();
+    audio.playUiPop();
+    if (mode === 'home') {
+      const previewBiome = normalized === 'level' ? activeLevel.biome : progress.selectedBiome;
+      applyBiomeToWorld(previewBiome, false);
+    }
+    emitProgress();
+    emitHud(true);
+    return { ok: true, playMode: normalized };
+  }
+
+  function toggleUnlockAllPreview() {
+    progress.unlockAllPreview = !progress.unlockAllPreview;
+    if (!progress.unlockAllPreview && activeLevel.number > progress.highestUnlockedLevel) {
+      activeLevel = getLevelById(LEVELS[Math.min(LEVELS.length - 1, progress.highestUnlockedLevel - 1)].id);
+      progress.selectedLevelId = activeLevel.id;
+    }
+    saveProgress(progress);
+    audio.init();
+    audio.playUiPop();
+    emitProgress();
+    emitHud(true);
+    return progress.unlockAllPreview;
   }
 
   function selectBiome(biomeId) {
@@ -748,12 +1297,15 @@ export function createGame(canvas, uiCallbacks = {}) {
     if (!isBiomeUnlocked(progress, biomeId)) {
       return { ok: false, reason: 'locked', requiredMeters: BIOMES[biomeId].unlockMeters };
     }
+    progress.playMode = 'endless';
     progress.selectedBiome = biomeId;
     saveProgress(progress);
 
     audio.init();
     audio.playBiomeChord();
-    applyBiomeToWorld(biomeId, false);
+    if (mode === 'home') {
+      applyBiomeToWorld(biomeId, false);
+    }
     chromaticPulse = 0.6;
 
     emitProgress();
@@ -814,7 +1366,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   }
 
   function claimAdDoubleCoins() {
-    if (mode !== 'dead') return { ok: false, reason: 'not_dead' };
+    if (mode !== 'dead' && mode !== 'victory') return { ok: false, reason: 'invalid_mode' };
     if (adDoubled) return { ok: false, reason: 'already_claimed' };
     if (runCoins <= 0) return { ok: false, reason: 'zero_coins' };
 
@@ -824,13 +1376,28 @@ export function createGame(canvas, uiCallbacks = {}) {
     adDoubled = true;
     saveProgress(progress);
 
+    if (mode === 'victory' && lastVictorySummary) {
+      lastVictorySummary = {
+        ...lastVictorySummary,
+        totalRunCoins: runCoins,
+        totalCoins: progress.coins,
+        adDoubled: true,
+        canAffordShop: canAffordAnyShopItem(progress),
+      };
+    }
+
     audio.init();
     audio.playAdDoubleFanfare();
     chromaticPulse = 0.9;
 
     emitProgress();
     emitHud(true);
-    return { ok: true, bonus, totalRunCoins: runCoins, summary: getRunSummary() };
+    return {
+      ok: true,
+      bonus,
+      totalRunCoins: runCoins,
+      summary: mode === 'victory' ? lastVictorySummary : getRunSummary(),
+    };
   }
 
   function toggleMute() {
@@ -904,6 +1471,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     document.removeEventListener('visibilitychange', onVisibilityChange);
     controls.dispose();
     audio.dispose();
+    levelVisuals.dispose();
     collectibles.dispose();
     plane.dispose();
     world.dispose();
@@ -914,10 +1482,16 @@ export function createGame(canvas, uiCallbacks = {}) {
 
   return {
     startFlight,
+    startLevel,
+    startEndless,
+    startNextLevel,
     restartRun,
     pauseGame,
     resumeGame,
     returnToHome,
+    selectLevel,
+    setPlayMode,
+    toggleUnlockAllPreview,
     selectBiome,
     buyUpgrade,
     buyOrEquipPlane,
@@ -938,8 +1512,12 @@ export function createGame(canvas, uiCallbacks = {}) {
     getPrefs: () => ({ ...prefs }),
     getProgress: cloneProgress,
     getRunSummary,
+    getVictorySummary,
     getMode: () => mode,
     getBiome: () => BIOMES[activeBiomeId],
+    getActiveLevel: () => activeLevel,
+    getChapterList: () => CHAPTERS,
+    getLevelList: () => LEVELS,
     getBiomeList: () => BIOME_ORDER.map((id) => BIOMES[id]),
     getUpgradeList: () => UPGRADE_ORDER.map((id) => UPGRADES[id]),
     getPlaneList: () => PLANE_ORDER.map((id) => PLANES[id]),
