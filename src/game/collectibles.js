@@ -95,6 +95,11 @@ const PETAL_COLORS = [
 
 const WATER_SPRAY_COLOR = new THREE.Color('#eefcff');
 const MOTE_COLOR = new THREE.Color('#fff7cc');
+const ENERGY_COLORS = [
+  new THREE.Color('#27e8a7'),
+  new THREE.Color('#ffd23a'),
+  new THREE.Color('#62e3ff'),
+];
 
 /**
  * Manages cel-shaded golden wind rings, comic cyan/cream thermal updrafts,
@@ -349,6 +354,26 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       }
     } else {
       spawnBurst(x, y + 0.8, z, 38, CONFETTI_COLORS, 1.25);
+    }
+  }
+
+  function spawnEnergyRefillBurst(x, y, z, isClutchRecovery = false) {
+    const count = isClutchRecovery ? 20 : 12;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      const rad = 1.2 + Math.random() * 0.9;
+      const col = ENERGY_COLORS[i % ENERGY_COLORS.length];
+      spawnParticle(
+        x + Math.cos(a) * rad,
+        y - 0.3 + Math.random() * 0.8,
+        z + Math.sin(a) * rad,
+        Math.cos(a) * (3.2 + Math.random() * 3.5),
+        (isClutchRecovery ? 8.5 : 6.0) + Math.random() * 4.5,
+        Math.sin(a) * (3.2 + Math.random() * 3.5),
+        0.58 + Math.random() * 0.34,
+        (isClutchRecovery ? 1.05 : 0.82) + Math.random() * 0.35,
+        col
+      );
     }
   }
 
@@ -677,6 +702,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     spawnBarrelRollBurst,
     spawnBarrelRollSparkle,
     spawnCrashBurst,
+    spawnEnergyRefillBurst,
     spawnParticle,
     spawnLeafFlutter,
     dispose,

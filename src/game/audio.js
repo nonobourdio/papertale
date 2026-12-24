@@ -318,6 +318,34 @@ export function createAudioEngine() {
     playTone(540 + Math.random() * 140, 0.035, 0.18, 0, 'sine', false);
   }
 
+  function playEnergyDepleted() {
+    if (!ctx || muted || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(145, now + 0.34);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.095, now + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+    osc.connect(gain);
+    gain.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + 0.4);
+
+    playTone(220, 0.055, 0.28, 0.09, 'sine', false);
+  }
+
+  function playEnergyRecovered() {
+    if (!ctx || muted || ctx.state !== 'running') return;
+    playTone(440.0, 0.09, 0.42, 0.0, 'triangle', true);
+    playTone(587.33, 0.1, 0.48, 0.055, 'sine', true);
+    playTone(880.0, 0.11, 0.62, 0.11, 'sine', true);
+  }
+
   function update(dt, planeState, mode, thermalStrength) {
     if (!ctx || !initialized) return;
 
@@ -335,13 +363,17 @@ export function createAudioEngine() {
     const rollArc = planeState.isBarrelRolling
       ? Math.sin((planeState.barrelRollProgress || 0) * Math.PI)
       : 0;
+    const depletedShift = mode === 'playing' && planeState.isEnergyDepleted ? -75 : 0;
 
-    const targetFreq =
+    const targetFreq = Math.max(
+      170,
       260 +
-      speedNorm * 680 +
-      (planeState.isBoosting ? 200 : 0) +
-      (planeState.isSkimming ? 140 : 0) +
-      rollArc * 360;
+        speedNorm * 680 +
+        (planeState.isBoosting ? 200 : 0) +
+        (planeState.isSkimming ? 140 : 0) +
+        rollArc * 360 +
+        depletedShift
+    );
     const targetGain =
       (0.042 + speedNorm * 0.125 + (planeState.isSkimming ? 0.045 : 0) + rollArc * 0.065) *
       activeFactor;
@@ -384,6 +416,8 @@ export function createAudioEngine() {
     playUiPop,
     playSoftGust,
     playLeafRustle,
+    playEnergyDepleted,
+    playEnergyRecovered,
     setMuted,
     isMuted,
     dispose,

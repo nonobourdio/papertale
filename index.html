@@ -214,7 +214,7 @@
             </div>
             <div id="home-biome-grid" class="biome-grid" role="list"></div>
             <p class="gate-keys-note">
-              WASD / ARROWS OR DRAG TO GLIDE &middot; SPACE / SHIFT BOOST &middot; Q / E OR DOUBLE-TAP A / D BARREL ROLL &middot; RIDE THERMALS
+              WASD / ARROWS TO GLIDE &middot; CLIMB USES ENERGY &middot; GOLDEN CIRCLES REFILL ENERGY &middot; SPACE BOOST &middot; Q / E ROLL
             </p>
           </div>
         </div>
@@ -280,7 +280,10 @@
 
           <div class="death-top">
             <div>
-              <span id="death-biome-badge" class="kicker-tag">01 COBALT MEADOW</span>
+              <div class="death-badges-row">
+                <span id="death-biome-badge" class="kicker-tag">01 COBALT MEADOW</span>
+                <span id="death-energy-tag" class="energy-empty-sticker hidden">OUT OF ENERGY</span>
+              </div>
               <h2 id="death-heading">CRASHED!</h2>
             </div>
             <span id="death-new-best" class="new-best-sticker hidden">NEW BEST!</span>
@@ -349,43 +352,68 @@
       </section>
 
       <!-- ================================================================
-           BOTTOM COMIC BREEZE METER, BARREL ROLL PILL & FLIGHT TELEMETRY
+           BOTTOM COMIC ENERGY METER, BREEZE BOOST, BARREL ROLL & TELEMETRY
            ================================================================ -->
-      <footer id="hud-bottom" class="hud-bottom hidden" aria-label="Breeze meter, barrel roll, and flight telemetry">
-        <div class="telemetry-pill">
-          <span class="tele-stat"><span class="tele-lbl">SPD</span> <strong id="hud-spd">27</strong></span>
-          <div id="breeze-track" class="breeze-track" title="Breeze boost energy (Hold Space or Shift)">
-            <div id="breeze-fill" class="breeze-fill"></div>
+      <footer id="hud-bottom" class="hud-bottom hidden" aria-label="Flight energy, breeze boost, barrel roll, and telemetry">
+        <div id="energy-pill" class="energy-pill" title="Flight energy — needed to steer up; pass through golden circles to refill">
+          <span class="energy-icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none">
+              <path
+                d="M11.3 2.2L4.6 10.7H9.6L8.7 17.8L15.4 9.3H10.4L11.3 2.2Z"
+                fill="currentColor"
+                stroke="#1b1540"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
+          <span id="energy-label" class="energy-lbl">ENERGY</span>
+          <div id="energy-track" class="energy-track">
+            <div id="energy-fill" class="energy-fill"></div>
           </div>
-          <span id="hud-alt-wrap" class="tele-stat"><span class="tele-lbl">ALT</span> <strong id="hud-alt">28m</strong></span>
+          <strong id="energy-pct" class="energy-pct">100%</strong>
+          <span id="energy-climb-arrow" class="energy-climb-arrow" aria-hidden="true">▲</span>
         </div>
 
-        <button
-          id="roll-pill-btn"
-          class="roll-pill is-ready"
-          type="button"
-          title="Barrel roll — Q / E, double-tap A / D, or right-click"
-          aria-label="Trigger barrel roll"
-        >
-          <span id="roll-fill" class="roll-fill" aria-hidden="true"></span>
-          <svg class="roll-icon" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
-            <path
-              d="M15.8 8.4A6.2 6.2 0 1 0 14.5 14.3"
-              stroke="currentColor"
-              stroke-width="2.3"
-              stroke-linecap="round"
-            />
-            <path
-              d="M16.6 4.6V8.8H12.4"
-              stroke="currentColor"
-              stroke-width="2.3"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-          <span class="roll-lbl">ROLL</span>
-          <span class="roll-keys">Q/E</span>
-        </button>
+        <div class="hud-bottom-row">
+          <div class="telemetry-pill">
+            <span class="tele-stat"><span class="tele-lbl">SPD</span> <strong id="hud-spd">27</strong></span>
+            <div class="breeze-wrap" title="Breeze boost tank (Hold Space or Shift)">
+              <span class="tele-lbl">BST</span>
+              <div id="breeze-track" class="breeze-track">
+                <div id="breeze-fill" class="breeze-fill"></div>
+              </div>
+            </div>
+            <span id="hud-alt-wrap" class="tele-stat"><span class="tele-lbl">ALT</span> <strong id="hud-alt">28m</strong></span>
+          </div>
+
+          <button
+            id="roll-pill-btn"
+            class="roll-pill is-ready"
+            type="button"
+            title="Barrel roll — Q / E, double-tap A / D, or right-click"
+            aria-label="Trigger barrel roll"
+          >
+            <span id="roll-fill" class="roll-fill" aria-hidden="true"></span>
+            <svg class="roll-icon" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
+              <path
+                d="M15.8 8.4A6.2 6.2 0 1 0 14.5 14.3"
+                stroke="currentColor"
+                stroke-width="2.3"
+                stroke-linecap="round"
+              />
+              <path
+                d="M16.6 4.6V8.8H12.4"
+                stroke="currentColor"
+                stroke-width="2.3"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span class="roll-lbl">ROLL</span>
+            <span class="roll-keys">Q/E</span>
+          </button>
+        </div>
       </footer>
 
       <!-- Touch Flight Buttons (coarse pointers) -->

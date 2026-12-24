@@ -45,6 +45,12 @@ const fullscreenIconEnter = document.getElementById('fullscreen-icon-enter');
 const fullscreenIconExit = document.getElementById('fullscreen-icon-exit');
 
 const hudBottom = document.getElementById('hud-bottom');
+const energyPill = document.getElementById('energy-pill');
+const energyLabel = document.getElementById('energy-label');
+const energyTrack = document.getElementById('energy-track');
+const energyFill = document.getElementById('energy-fill');
+const energyPct = document.getElementById('energy-pct');
+const energyClimbArrow = document.getElementById('energy-climb-arrow');
 const hudSpd = document.getElementById('hud-spd');
 const hudAlt = document.getElementById('hud-alt');
 const hudAltWrap = document.getElementById('hud-alt-wrap');
@@ -80,6 +86,7 @@ const shopPlanesGrid = document.getElementById('shop-planes-grid');
 // Death Menu
 const deathOverlay = document.getElementById('death-overlay');
 const deathBiomeBadge = document.getElementById('death-biome-badge');
+const deathEnergyTag = document.getElementById('death-energy-tag');
 const deathHeading = document.getElementById('death-heading');
 const deathNewBest = document.getElementById('death-new-best');
 const deathCoinsHero = document.querySelector('.death-coins-hero');
@@ -429,6 +436,7 @@ function closeShop() {
 function renderDeathScreen(summary) {
   clearTimeout(adSimTimer);
   deathBiomeBadge.textContent = `${summary.biome.code} ${summary.biome.name.toUpperCase()}`;
+  deathEnergyTag.classList.toggle('hidden', !summary.crashOutOfEnergy);
   deathHeading.textContent = summary.crashSurface === 'water' ? 'SPLASHED!' : 'CRASHED!';
   deathNewBest.classList.toggle('hidden', !summary.isNewBest);
 
@@ -551,6 +559,8 @@ function syncModeUI(mode) {
 }
 
 let lastMilestoneToastAt = 0;
+let lastEnergyToastAt = 0;
+let energyRefillPopTimer = null;
 
 const game = createGame(canvas, {
   onModeChange(mode) {
@@ -571,6 +581,39 @@ const game = createGame(canvas, {
       () => hudScore.classList.remove('pop', 'stylish-pop'),
       stylish ? 420 : 260
     );
+
+    if (info && info.energyRefilled) {
+      energyPill.classList.remove('is-refill');
+      void energyPill.offsetWidth;
+      energyPill.classList.add('is-refill');
+      clearTimeout(energyRefillPopTimer);
+      energyRefillPopTimer = setTimeout(
+        () => energyPill.classList.remove('is-refill'),
+        info.wasEnergyDepleted ? 520 : 340
+      );
+    }
+  },
+
+  onEnergyDepleted() {
+    const now = performance.now();
+    if (now - lastMilestoneToastAt < 3800 || now - lastEnergyToastAt < 4500) return;
+    lastEnergyToastAt = now;
+    showTextBubble(
+      'NO ENERGY!',
+      'Plane is falling! Bank into a golden circle to refill energy & pull up!',
+      3000
+    );
+  },
+
+  onEnergyRecovered() {
+    const now = performance.now();
+    if (now - lastMilestoneToastAt < 4200) return;
+    lastEnergyToastAt = now;
+    showTextBubble(
+      'CLUTCH REFILL!',
+      'Golden circle restored your energy — pull up!',
+      2400
+    );
   },
 
   onBarrelRollCatch({ gained, bonus }) {
@@ -578,7 +621,7 @@ const game = createGame(canvas, {
     if (performance.now() - lastMilestoneToastAt < 4500) return;
     showTextBubble(
       'BARREL ROLL CATCH!',
-      `+${gained} coins (+${bonus} style bonus) & faster roll recharge!`,
+      `+${gained} coins (+${bonus} style bonus) & bonus energy refill!`,
       2400
     );
   },
@@ -620,14 +663,34 @@ const game = createGame(canvas, {
       meterFill.style.transform = `scaleX(${ratio.toFixed(3)})`;
     }
 
+    // Flight Energy bar (steering up drains it; empty = falling; golden circles refill it)
+    const energyRatio = Math.max(0, Math.min(1, typeof data.energy === 'number' ? data.energy : 1));
+    const energyClipRight = ((1 - energyRatio) * 100).toFixed(2);
+    const isPlaying = data.mode === 'playing';
+    const isEnergyEmpty = isPlaying && (Boolean(data.isEnergyDepleted) || energyRatio <= 0.001);
+    const isEnergyLow = isPlaying && !isEnergyEmpty && energyRatio <= 0.25;
+    const isClimbing = isPlaying && !isEnergyEmpty && Boolean(data.isClimbingWithEnergy);
+    const isClimbDenied = isEnergyEmpty && Boolean(data.climbDenied);
+
+    energyFill.style.clipPath = `inset(0 ${energyClipRight}% 0 0 round 999px)`;
+    energyPct.textContent = `${Math.round(energyRatio * 100)}%`;
+    energyLabel.textContent = isEnergyEmpty ? 'FALLING!' : 'ENERGY';
+    energyClimbArrow.textContent = isEnergyEmpty ? '▼' : '▲';
+    energyPill.classList.toggle('is-empty', isEnergyEmpty);
+    energyPill.classList.toggle('is-low', isEnergyLow);
+    energyPill.classList.toggle('is-climbing', isClimbing);
+    energyPill.classList.toggle('is-denied', isClimbDenied);
+    energyTrack.classList.toggle('is-empty', isEnergyEmpty);
+    energyTrack.classList.toggle('is-low', isEnergyLow);
+
     hudSpd.textContent = String(data.speed);
     hudAlt.textContent = `${data.altitude}m`;
-    hudAltWrap.classList.toggle('is-low-alt', data.mode === 'playing' && data.altitude <= 5);
+    hudAltWrap.classList.toggle('is-low-alt', isPlaying && (data.altitude <= 5 || isEnergyEmpty));
     const breezeRatio = Math.max(0, Math.min(1, data.breeze));
     const breezeClipRight = ((1 - breezeRatio) * 100).toFixed(2);
     breezeFill.style.clipPath = `inset(0 ${breezeClipRight}% 0 0 round 999px)`;
-    const isExhausted = data.mode === 'playing' && Boolean(data.boostExhausted);
-    const isBoosting = data.mode === 'playing' && Boolean(data.isBoosting);
+    const isExhausted = isPlaying && Boolean(data.boostExhausted);
+    const isBoosting = isPlaying && Boolean(data.isBoosting);
     breezeTrack.classList.toggle('is-exhausted', isExhausted);
     breezeTrack.classList.toggle('is-boosting', isBoosting);
     touchBoostBtn.classList.toggle('is-exhausted', isExhausted);
@@ -646,7 +709,7 @@ const game = createGame(canvas, {
 
     syncBiomeHeader(data.biome);
 
-    if (data.drag && data.drag.active && data.mode === 'playing') {
+    if (data.drag && data.drag.active && isPlaying) {
       dragIndicator.classList.add('active');
       dragIndicator.style.left = `${data.drag.startX}px`;
       dragIndicator.style.top = `${data.drag.startY}px`;
@@ -673,16 +736,17 @@ syncModeUI(game.getMode());
 function launchRun() {
   const b = game.getBiome();
   const prog = game.getProgress();
+  lastEnergyToastAt = 0;
   triggerComicWipe(`${b.code} ${b.name.toUpperCase()}`);
   game.startFlight();
   setTimeout(() => {
     if (game.getMode() !== 'playing') return;
     const goalText = prog.nextLockedBiome
       ? `Reach ${formatMeters(prog.nextLockedBiome.unlockMeters)} to unlock ${prog.nextLockedBiome.name}!`
-      : 'Collect golden rings and ride thermals to set a new distance record!';
+      : 'Chain golden circles to keep climbing and set a new distance record!';
     showTextBubble(
-      `+${prog.coinsPerRing} COIN${prog.coinsPerRing > 1 ? 'S' : ''} / RING`,
-      `Glide through golden circles & thermals — watch the ground! ${goalText}`,
+      `+${prog.coinsPerRing} COIN${prog.coinsPerRing > 1 ? 'S' : ''} · ENERGY REFILL`,
+      `Climbing drains Energy — pass through golden circles to refill or you'll fall! ${goalText}`,
       5000
     );
   }, 520);

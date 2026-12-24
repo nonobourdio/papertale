@@ -663,6 +663,12 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     roll: 0,
     speed: 26,
     breeze: 1.0,
+    energy: 1.0,
+    isEnergyDepleted: false,
+    isClimbingWithEnergy: false,
+    climbDenied: false,
+    energyRefillPulse: 0,
+    outOfEnergyTime: 0,
     surgeTimer: 0,
     altitudeAboveGround: 28,
     isSkimming: false,
@@ -722,7 +728,18 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
         modelRoot.rotation.x = 0.06;
         modelRoot.scale.set(1.0, 0.92, 0.96);
       } else {
-        const flutter = Math.sin(state.elapsed * 4.0) * 0.02;
+        const lowEnergyRatio = state.isEnergyDepleted
+          ? 1.0
+          : THREE.MathUtils.clamp((0.25 - state.energy) / 0.25, 0, 1) * 0.35;
+        const stallJitterZ =
+          lowEnergyRatio > 0
+            ? (Math.sin(state.elapsed * 21.0) * 0.085 + Math.cos(state.elapsed * 13.7) * 0.045) * lowEnergyRatio
+            : 0;
+        const stallJitterX =
+          lowEnergyRatio > 0
+            ? Math.sin(state.elapsed * 16.5) * 0.04 * lowEnergyRatio
+            : 0;
+        const flutter = Math.sin(state.elapsed * 4.0) * 0.02 + stallJitterZ;
         const settleNorm = state.rollSettleTimer / BARREL_ROLL_SETTLE_DURATION;
         const settleWobble =
           state.rollSettleTimer > 0
@@ -732,12 +749,16 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
         modelRoot.rotation.z = flutter - steerInput * 0.065 + settleWobble;
         modelRoot.rotation.x =
-          Math.cos(state.elapsed * 2.6) * 0.012 + boostBlend * 0.035 + rollArc * 0.045;
+          Math.cos(state.elapsed * 2.6) * 0.012 +
+          boostBlend * 0.035 +
+          rollArc * 0.045 +
+          stallJitterX;
         const flex =
           1.0 +
           Math.sin(state.elapsed * 6.5) * 0.01 +
           boostBlend * 0.028 +
-          rollArc * 0.055;
+          rollArc * 0.055 +
+          state.energyRefillPulse * 0.035;
         modelRoot.scale.set(flex, 1.0 / Math.sqrt(flex), 1.0 + rollArc * 0.04);
       }
     }
@@ -750,20 +771,26 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
     const speedRatio = THREE.MathUtils.clamp((state.speed - 16) / 34, 0, 1);
     const crashFade = state.crashed ? Math.max(0, 1.0 - state.crashTime * 1.4) : 1.0;
+    const energyRibbonMul = state.isEnergyDepleted
+      ? 0.34
+      : 0.65 + 0.35 * THREE.MathUtils.clamp(state.energy / 0.3, 0, 1);
     const rollArc = state.isBarrelRolling ? Math.sin(state.barrelRollProgress * Math.PI) : 0;
     const ribbonOpacity =
       (0.34 +
         speedRatio * 0.32 +
         boostBlend * 0.22 +
         (state.surgeTimer > 0 ? 0.22 : 0) +
+        state.energyRefillPulse * 0.18 +
         rollArc * 0.32) *
+      energyRibbonMul *
       crashFade;
-    const ribbonBoostScale = Math.max(boostBlend, state.surgeTimer > 0 ? 1 : 0);
+    const ribbonBoostScale = Math.max(boostBlend, state.surgeTimer > 0 ? 1 : 0, state.energyRefillPulse);
     const ribbonWidth =
-      0.11 +
-      speedRatio * 0.065 +
-      ribbonBoostScale * 0.06 +
-      rollArc * 0.095;
+      (0.11 +
+        speedRatio * 0.065 +
+        ribbonBoostScale * 0.06 +
+        rollArc * 0.095) *
+      (state.isEnergyDepleted ? 0.68 : 1.0);
 
     if (dt > 0) {
       leftTrail.update(_leftTipWorld, _right, ribbonWidth, Math.min(ribbonOpacity, 0.96));
@@ -793,6 +820,12 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.roll = 0;
     state.speed = isRunStart ? flightStats.launchSpeed : 26;
     state.breeze = 1.0;
+    state.energy = 1.0;
+    state.isEnergyDepleted = false;
+    state.isClimbingWithEnergy = false;
+    state.climbDenied = false;
+    state.energyRefillPulse = 0;
+    state.outOfEnergyTime = 0;
     state.surgeTimer = isRunStart ? 0.55 : 0;
     state.distanceFlown = 0;
     state.crashed = false;
@@ -856,18 +889,42 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
   }
 
   function onBarrelRollRingCatch() {
-    // Reward skillful mid-roll ring catches with faster roll recharge & bonus breeze
+    // Reward skillful mid-roll ring catches with faster roll recharge, bonus breeze & bonus energy
     state.barrelRollCooldown = Math.max(
       state.isBarrelRolling ? (1.0 - state.barrelRollProgress) * BARREL_ROLL_DURATION : 0,
       state.barrelRollCooldown - 0.95
     );
     state.breeze = Math.min(1.0, state.breeze + 0.14);
+    state.energy = Math.min(1.0, state.energy + 0.14);
   }
 
   function triggerRingSurge() {
+    const wasDepleted = state.isEnergyDepleted;
+    const prevEnergy = state.energy;
     state.surgeTimer = 1.15;
     state.breeze = Math.min(1.0, state.breeze + flightStats.ringBreezeRefill);
-    state.speed = Math.min(flightStats.maxSpeed, Math.max(state.speed + flightStats.ringSurgeSpeed, flightStats.cruiseSpeed + 4));
+    state.energy = Math.min(1.0, state.energy + flightStats.ringEnergyRefill);
+    state.energyRefillPulse = 1.0;
+
+    if (state.energy > 0.001) {
+      state.isEnergyDepleted = false;
+      state.climbDenied = false;
+      state.outOfEnergyTime = 0;
+      if (wasDepleted && state.pitch < -0.1) {
+        // Responsive nose recovery cushion on a clutch ring save while falling
+        state.pitch = -0.1;
+      }
+    }
+
+    state.speed = Math.min(
+      flightStats.maxSpeed,
+      Math.max(state.speed + flightStats.ringSurgeSpeed, flightStats.cruiseSpeed + 4)
+    );
+    return {
+      wasDepleted,
+      refilled: state.energy - prevEnergy,
+      energy: state.energy,
+    };
   }
 
   function update(dt, input, mode, thermalStrength = 0) {
@@ -875,6 +932,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.inThermal = thermalStrength > 0.01;
     if (state.surgeTimer > 0) state.surgeTimer = Math.max(0, state.surgeTimer - dt);
     if (state.rollSettleTimer > 0) state.rollSettleTimer = Math.max(0, state.rollSettleTimer - dt);
+    if (state.energyRefillPulse > 0) state.energyRefillPulse = Math.max(0, state.energyRefillPulse - dt * 2.2);
     rollVortex.update(dt);
 
     // Post-crash resting state on the ground/water
@@ -882,6 +940,8 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       state.crashTime += dt;
       state.isBoosting = false;
       state.boostExhausted = false;
+      state.isClimbingWithEnergy = false;
+      state.climbDenied = false;
       boostBlend = 0;
       state.isSkimming = false;
       state.isBarrelRolling = false;
@@ -958,25 +1018,6 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.roll = THREE.MathUtils.lerp(state.roll, targetRoll, 1 - Math.exp(-rollRate * dt));
     state.yaw += state.roll * 0.62 * dt - steer * 0.52 * handling * dt;
 
-    if (Math.abs(pitchCmd) > 0.02) {
-      state.pitch += pitchCmd * 1.38 * handling * dt;
-    } else {
-      const pitchRelax = mode === 'home' ? 1.6 : 0.38;
-      state.pitch = THREE.MathUtils.lerp(state.pitch, -0.04, 1 - Math.exp(-pitchRelax * dt));
-    }
-
-    // Gentle dive-recovery nudge when barrel rolling out of a steep nose-dive
-    if (state.isBarrelRolling && state.pitch < -0.14) {
-      state.pitch = THREE.MathUtils.lerp(state.pitch, -0.08, 1 - Math.exp(-2.4 * dt));
-    }
-
-    // Energy stall softness: climbing steeply when slow gently drops the nose
-    const stallSpeed = flightStats.minSpeed + 3.2;
-    if (mode === 'playing' && state.speed < stallSpeed && state.pitch > 0.1) {
-      state.pitch -= (stallSpeed - state.speed) * 0.24 * dt;
-    }
-    state.pitch = THREE.MathUtils.clamp(state.pitch, -0.72, 0.54);
-
     // Breeze boost tank (upgradeable capacity & regen) with empty lockout until button release
     if (mode !== 'playing' || !boostCmd) {
       state.boostExhausted = false;
@@ -1006,12 +1047,101 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
 
     boostBlend = THREE.MathUtils.lerp(boostBlend, state.isBoosting ? 1 : 0, 1 - Math.exp(-15 * dt));
 
+    // Flight Energy & Pitch Control:
+    // - With energy > 0: player can steer up freely, spending energy when climbing & lightly during flight
+    // - At energy == 0: upward steering is locked out and the plane pitches down & falls until hitting a circle
+    if (mode === 'home') {
+      state.energy = 1.0;
+      state.isEnergyDepleted = false;
+      state.isClimbingWithEnergy = false;
+      state.climbDenied = false;
+      state.outOfEnergyTime = 0;
+
+      if (Math.abs(pitchCmd) > 0.02) {
+        state.pitch += pitchCmd * 1.38 * handling * dt;
+      } else {
+        state.pitch = THREE.MathUtils.lerp(state.pitch, -0.04, 1 - Math.exp(-1.6 * dt));
+      }
+    } else if (mode === 'playing') {
+      const hasEnergy = state.energy > 0.001;
+      const wantsClimb = pitchCmd > 0.02;
+
+      if (hasEnergy) {
+        state.isEnergyDepleted = false;
+        state.climbDenied = false;
+        state.outOfEnergyTime = Math.max(0, state.outOfEnergyTime - dt * 4.5);
+
+        if (Math.abs(pitchCmd) > 0.02) {
+          state.pitch += pitchCmd * 1.38 * handling * dt;
+        } else {
+          state.pitch = THREE.MathUtils.lerp(state.pitch, -0.04, 1 - Math.exp(-0.38 * dt));
+        }
+
+        // Gentle dive-recovery nudge when barrel rolling out of a steep nose-dive
+        if (state.isBarrelRolling && state.pitch < -0.14) {
+          state.pitch = THREE.MathUtils.lerp(state.pitch, -0.08, 1 - Math.exp(-2.4 * dt));
+        }
+
+        // Energy stall softness: climbing steeply when slow gently drops the nose
+        const stallSpeed = flightStats.minSpeed + 3.2;
+        if (state.speed < stallSpeed && state.pitch > 0.1) {
+          state.pitch -= (stallSpeed - state.speed) * 0.24 * dt;
+        }
+
+        // Drain flight energy (fastest when steering up / holding climb, slowest when diving)
+        let energyDrain =
+          state.pitch < -0.1 ? flightStats.energyDiveDrain : flightStats.energyPassiveDrain;
+        if (wantsClimb) {
+          energyDrain += pitchCmd * flightStats.energyUpInputDrain;
+        }
+        if (state.pitch > 0.02) {
+          const climbFrac = THREE.MathUtils.clamp(state.pitch / 0.54, 0, 1);
+          energyDrain += climbFrac * flightStats.energyPitchHoldDrain;
+        }
+        if (state.isBoosting) {
+          energyDrain += flightStats.energyBoostDrain;
+        }
+
+        state.isClimbingWithEnergy = wantsClimb || state.pitch > 0.05;
+        state.energy = Math.max(0, state.energy - energyDrain * dt);
+        if (state.energy <= 0.001) {
+          state.energy = 0;
+          state.isEnergyDepleted = true;
+          state.isClimbingWithEnergy = false;
+        }
+      } else {
+        // Out of energy: cannot steer up; nose drops and plane falls until a golden circle refills it!
+        state.energy = 0;
+        state.isEnergyDepleted = true;
+        state.isClimbingWithEnergy = false;
+        state.climbDenied = wantsClimb;
+        state.outOfEnergyTime += dt;
+
+        if (pitchCmd < -0.02) {
+          // Allow pitching further down to aim for a circle below
+          state.pitch += pitchCmd * 1.38 * handling * dt;
+        } else {
+          const targetFallPitch = -0.32;
+          const noseDropRate = state.pitch > 0 ? 3.4 : 1.85;
+          if (state.pitch > targetFallPitch) {
+            state.pitch = THREE.MathUtils.lerp(
+              state.pitch,
+              targetFallPitch,
+              1 - Math.exp(-noseDropRate * dt)
+            );
+          }
+        }
+      }
+    }
+    state.pitch = THREE.MathUtils.clamp(state.pitch, -0.72, 0.54);
+
     // Energy-conserving glider speed & lift
     const rollArc = state.isBarrelRolling ? Math.sin(state.barrelRollProgress * Math.PI) : 0;
     const rollPower = state.barrelRollPowered ? 1.0 : 0.48;
     const cruiseTarget = mode === 'home' ? 26.5 : flightStats.cruiseSpeed;
-    const gravityAccel = -Math.sin(state.pitch) * 23.5;
-    const drag = (state.speed - cruiseTarget) * 0.68;
+    const rawGravityAccel = -Math.sin(state.pitch) * 23.5;
+    const gravityAccel = state.isEnergyDepleted ? rawGravityAccel * 0.45 : rawGravityAccel;
+    const drag = (state.speed - cruiseTarget) * (state.isEnergyDepleted ? 0.95 : 0.68);
     const boostThrust =
       boostBlend * flightStats.boostThrust +
       (state.surgeTimer > 0 ? 11.5 : 0) +
@@ -1035,15 +1165,19 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       state.velocity.addScaledVector(_rollRight, lateralSpeed);
     }
 
-    // Natural glide sink scales with Glide Wings upgrade & plane design so upgrades visibly increase distance
+    // Natural glide sink & energy fall gravity
     const speedLiftBonus = THREE.MathUtils.clamp((state.speed - 22) / 30, 0, 0.55);
-    const sinkDamping = 1.0 - rollArc * 0.85;
+    const sinkDamping = state.isEnergyDepleted ? 1.0 : 1.0 - rollArc * 0.85;
     const naturalSink =
       mode === 'home' ? 0 : -flightStats.sinkRate * (1.0 - speedLiftBonus * 0.45) * sinkDamping;
-    const thermalLift = thermalStrength * 19.0 * flightStats.thermalLiftMul;
-    const boostLift = boostBlend * flightStats.boostLift;
-    const rollLift = rollArc * 3.8 * rollPower;
-    state.velocity.y += naturalSink + thermalLift + boostLift + rollLift;
+    const fallRamp = THREE.MathUtils.clamp(state.outOfEnergyTime / 1.0, 0, 1);
+    const energyFallSink =
+      mode === 'playing' && state.isEnergyDepleted ? -(3.0 + fallRamp * 4.2) : 0;
+    const thermalLift =
+      thermalStrength * 19.0 * flightStats.thermalLiftMul * (state.isEnergyDepleted ? 0.35 : 1.0);
+    const boostLift = state.isEnergyDepleted ? 0 : boostBlend * flightStats.boostLift;
+    const rollLift = state.isEnergyDepleted ? 0 : rollArc * 3.8 * rollPower;
+    state.velocity.y += naturalSink + energyFallSink + thermalLift + boostLift + rollLift;
 
     const prevX = state.position.x;
     const prevZ = state.position.z;
@@ -1085,6 +1219,8 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
         state.crashTime = 0;
         state.isBoosting = false;
         state.boostExhausted = false;
+        state.isClimbingWithEnergy = false;
+        state.climbDenied = false;
         boostBlend = 0;
         state.isSkimming = false;
         state.isBarrelRolling = false;

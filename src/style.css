@@ -1322,6 +1322,27 @@ body {
   color: var(--ink);
 }
 
+.death-badges-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.energy-empty-sticker {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--pink);
+  color: var(--paper);
+  border: 2px solid var(--ink);
+  box-shadow: 2.5px 2.5px 0 0 var(--ink);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  transform: rotate(2deg);
+}
+
 .new-best-sticker {
   padding: 6px 10px;
   border-radius: 8px;
@@ -1515,7 +1536,7 @@ body {
 }
 
 /* ==========================================================================
-   BOTTOM COMIC TELEMETRY & BREEZE BAR
+   BOTTOM COMIC ENERGY METER, TELEMETRY & BREEZE BAR
    ========================================================================== */
 
 .hud-bottom {
@@ -1524,10 +1545,202 @@ body {
   bottom: clamp(12px, 2.5vh, 22px);
   transform: translateX(-50%);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   z-index: 20;
   pointer-events: none;
+}
+
+.hud-bottom-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.energy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 2.5px solid var(--ink);
+  box-shadow:
+    3px 3px 0 0 var(--cyan),
+    -2px -2px 0 0 var(--pink);
+  transform: rotate(-0.6deg);
+  transition:
+    transform 0.24s var(--spring),
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.energy-pill.is-climbing {
+  box-shadow:
+    3px 3px 0 0 var(--star),
+    -2px -2px 0 0 var(--mint);
+}
+
+.energy-pill.is-refill {
+  background: #fff7cf;
+  transform: rotate(0.8deg) scale(1.08);
+  box-shadow:
+    4px 4px 0 0 var(--star),
+    -3px -3px 0 0 var(--mint);
+}
+
+.energy-pill.is-low {
+  border-color: var(--pink);
+  animation: energy-low-pulse 0.55s ease-in-out infinite alternate;
+}
+
+.energy-pill.is-empty {
+  background: #ffe0ee;
+  border-color: var(--pink);
+  box-shadow:
+    3px 3px 0 0 var(--pink),
+    -2px -2px 0 0 var(--ink);
+  animation: energy-empty-pulse 0.42s ease-in-out infinite alternate;
+}
+
+.energy-pill.is-denied {
+  animation: energy-denied-shake 0.22s linear infinite;
+}
+
+@keyframes energy-low-pulse {
+  from { transform: rotate(-0.6deg) scale(1); }
+  to { transform: rotate(-0.6deg) scale(1.03); }
+}
+
+@keyframes energy-empty-pulse {
+  from { transform: rotate(-0.8deg) scale(1); }
+  to { transform: rotate(0.8deg) scale(1.05); }
+}
+
+@keyframes energy-denied-shake {
+  0% { transform: translateX(-3px) rotate(-1deg); }
+  50% { transform: translateX(3px) rotate(1deg); }
+  100% { transform: translateX(-3px) rotate(-1deg); }
+}
+
+.energy-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--star);
+  flex-shrink: 0;
+}
+
+.energy-pill.is-empty .energy-icon {
+  color: var(--pink);
+}
+
+.energy-lbl {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--ink);
+  min-width: 54px;
+  white-space: nowrap;
+}
+
+.energy-pill.is-low .energy-lbl,
+.energy-pill.is-empty .energy-lbl {
+  color: #d91158;
+}
+
+.energy-track {
+  width: 158px;
+  height: 11px;
+  border-radius: 999px;
+  background: #e6e3f5;
+  border: 2px solid var(--ink);
+  overflow: hidden;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.energy-track.is-low {
+  border-color: var(--pink);
+  background: #fff0e0;
+}
+
+.energy-track.is-empty {
+  border-color: var(--pink);
+  background: #ffd1e6;
+}
+
+.energy-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #25e5a4 0px,
+    #25e5a4 8px,
+    var(--star) 8px,
+    var(--star) 16px
+  );
+  clip-path: inset(0 0% 0 0 round 999px);
+  transition: clip-path 0.06s linear;
+}
+
+.energy-track.is-low .energy-fill {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--star) 0px,
+    var(--star) 8px,
+    var(--pink) 8px,
+    var(--pink) 16px
+  );
+}
+
+.energy-track.is-empty .energy-fill {
+  background: var(--pink);
+}
+
+.energy-pct {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+  text-align: right;
+}
+
+.energy-pill.is-empty .energy-pct {
+  color: #d91158;
+}
+
+.energy-climb-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ece8f8;
+  border: 1.8px solid var(--ink);
+  font-size: 9px;
+  line-height: 1;
+  color: var(--ink);
+  transition: background-color 0.14s ease, transform 0.18s var(--spring), color 0.14s ease;
+}
+
+.energy-pill.is-climbing .energy-climb-arrow {
+  background: #25e5a4;
+  color: var(--ink);
+  transform: translateY(-2px) scale(1.12);
+}
+
+.energy-pill.is-empty .energy-climb-arrow {
+  background: var(--pink);
+  color: var(--paper);
+  transform: translateY(2px);
 }
 
 .telemetry-pill {
@@ -1541,6 +1754,12 @@ body {
   box-shadow:
     3px 3px 0 0 var(--cyan),
     -2px -2px 0 0 var(--pink);
+}
+
+.breeze-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .tele-stat {
@@ -1572,7 +1791,7 @@ body {
 }
 
 .breeze-track {
-  width: 116px;
+  width: 96px;
   height: 10px;
   border-radius: 999px;
   background: #e6e3f5;
@@ -2096,7 +2315,31 @@ input:focus-visible {
   }
 
   .hud-bottom {
-    gap: 7px;
+    gap: 5px;
+  }
+
+  .hud-bottom-row {
+    gap: 6px;
+  }
+
+  .energy-pill {
+    gap: 6px;
+    padding: 5px 10px;
+  }
+
+  .energy-lbl {
+    font-size: 9.5px;
+    min-width: 48px;
+  }
+
+  .energy-track {
+    width: 112px;
+    height: 9px;
+  }
+
+  .energy-pct {
+    font-size: 10px;
+    min-width: 28px;
   }
 
   .roll-pill {
@@ -2109,7 +2352,7 @@ input:focus-visible {
   }
 
   .breeze-track {
-    width: 72px;
+    width: 64px;
   }
 
   .death-card,
