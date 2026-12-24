@@ -132,26 +132,6 @@
           </div>
 
           <button
-            id="music-hud-btn"
-            class="music-hud-pill mood-cyan"
-            type="button"
-            title="Live 11-stem adaptive music mixer (V)"
-            aria-label="Toggle multi-track soundscape mixer"
-            aria-expanded="false"
-          >
-            <span class="music-eq-bars" aria-hidden="true">
-              <span class="music-eq-bar" data-eq="0"></span>
-              <span class="music-eq-bar" data-eq="1"></span>
-              <span class="music-eq-bar" data-eq="2"></span>
-              <span class="music-eq-bar" data-eq="3"></span>
-              <span class="music-eq-bar" data-eq="4"></span>
-              <span class="music-eq-bar" data-eq="5"></span>
-              <span class="music-eq-bar" data-eq="6"></span>
-            </span>
-            <span id="music-mood-label" class="music-mood-label">COZY</span>
-          </button>
-
-          <button
             id="sound-btn"
             class="sound-circle"
             type="button"
@@ -199,43 +179,6 @@
           </button>
         </nav>
       </header>
-
-      <!-- ================================================================
-           LIVE 11-STEM MULTI-TRACK SOUNDSCAPE MIXER POPOVER (Hotkey: V)
-           ================================================================ -->
-      <aside id="mixer-popover" class="mixer-popover hidden" aria-label="Multi-track adaptive music mixer">
-        <span class="card-halftone" aria-hidden="true"></span>
-        <div class="mixer-head">
-          <div class="mixer-head-left">
-            <span class="mixer-kicker">11-STEM MIXER</span>
-            <div class="mixer-live-meta">
-              <span id="mixer-chord" class="mixer-chip">Dmaj9</span>
-              <span id="mixer-bpm" class="mixer-chip">108 BPM</span>
-              <span id="mixer-biome-inst" class="mixer-chip is-accent">Folk Whistle</span>
-            </div>
-          </div>
-          <button id="close-mixer-btn" class="mixer-close-btn" type="button" aria-label="Close music mixer">×</button>
-        </div>
-
-        <div class="mixer-preset-row" role="group" aria-label="Soundscape mood presets">
-          <button type="button" class="mixer-preset-btn active" data-preset="auto">AUTO</button>
-          <button type="button" class="mixer-preset-btn" data-preset="cozy">COZY</button>
-          <button type="button" class="mixer-preset-btn" data-preset="cruise">CRUISE</button>
-          <button type="button" class="mixer-preset-btn" data-preset="turbo">TURBO</button>
-          <button type="button" class="mixer-preset-btn" data-preset="clouds">CLOUDS</button>
-        </div>
-
-        <div id="mixer-stems-list" class="mixer-stems-list"></div>
-
-        <div class="mixer-footer">
-          <label class="mixer-vol-wrap" for="mixer-vol-slider">
-            <span class="mixer-vol-lbl">MUSIC</span>
-            <input id="mixer-vol-slider" class="comic-range" type="range" min="0" max="100" value="88" />
-            <strong id="mixer-vol-pct" class="mixer-vol-pct">88%</strong>
-          </label>
-          <button id="mixer-reset-btn" class="mixer-reset-btn" type="button" title="Restore automatic adaptive mix">RESET</button>
-        </div>
-      </aside>
 
       <!-- ================================================================
            HOME MENU OVERLAY (Live 3D Selected Level Biome & Plane Behind)
@@ -757,17 +700,7 @@
               <span>Crisp Retina Resolution</span>
               <input id="toggle-quality" type="checkbox" class="comic-switch" checked />
             </label>
-
-            <label class="setting-row" for="toggle-adaptive-music">
-              <span>Adaptive Multi-Track Music</span>
-              <input id="toggle-adaptive-music" type="checkbox" class="comic-switch" checked />
-            </label>
           </div>
-
-          <button id="pause-mixer-btn" class="pause-mixer-btn" type="button">
-            <span>SOUNDSCAPE MIXER · 11 STEMS</span>
-            <span class="pause-mixer-key">V</span>
-          </button>
 
           <div class="pause-actions">
             <button id="resume-btn" class="comic-primary-btn" type="button">CONTINUE GLIDING</button>

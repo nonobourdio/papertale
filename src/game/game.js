@@ -42,7 +42,7 @@ import { createSkySystem, sampleCloudAltitude } from './sky.js';
 import { createWorld } from './world.js';
 import { createPaperPlane } from './plane.js';
 import { createCollectiblesSystem } from './collectibles.js';
-import { STEM_DEFS, createAudioEngine } from './audio.js';
+import { createAudioEngine } from './audio.js';
 import { createControls } from './controls.js';
 import { WATER_LEVEL, getTerrainHeight } from './terrainMath.js';
 
@@ -100,8 +100,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     quality: 'crisp',
     comicShaders: true,
     halftone: true,
-    musicVolume: 0.88,
-    adaptiveMusic: true,
     ...loadPrefs(),
   };
 
@@ -161,8 +159,6 @@ export function createGame(canvas, uiCallbacks = {}) {
   const collectibles = createCollectiblesSystem(scene, sharedUniforms);
   const levelVisuals = createLevelCourseVisuals(scene, sharedUniforms);
   const audio = createAudioEngine();
-  audio.setMusicVolume(prefs.musicVolume);
-  audio.setAdaptiveMusic(prefs.adaptiveMusic);
   let lastPointerLockPauseAt = -Infinity;
 
   const controls = createControls(canvas, {
@@ -228,9 +224,6 @@ export function createGame(canvas, uiCallbacks = {}) {
   let rafId = null;
   let lastTimestamp = 0;
   let hudThrottle = 0;
-  let musicUiThrottle = 0;
-  let aboveCloudsToastAt = -999;
-  let wasAboveClouds = false;
   let cameraInitialized = false;
   let camRoll = 0;
   let pausedNeedsRender = false;
@@ -810,7 +803,7 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     if (mode === 'paused') {
       if (pausedNeedsRender) renderPausedFrame();
-      // Keep multi-track music & Flight Deck Mixer responsive while paused (zero WebGL cost)
+      // Keep multi-track music gently breathing under the pause filter (zero WebGL cost)
       _musicMeta.cloudFactor = _cloudState.cloudFactor;
       _musicMeta.inCloudBand = _cloudState.inCloudBand;
       _musicMeta.ringStreak = runStreak;
@@ -819,19 +812,11 @@ export function createGame(canvas, uiCallbacks = {}) {
       _musicMeta.levelProgressRatio = levelProgressRatio;
       _musicMeta.thermalTelemetry = null;
       audio.update(dt, plane.state, mode, 0, _musicMeta);
-      musicUiThrottle += dt;
-      if (musicUiThrottle >= 0.065) {
-        musicUiThrottle = 0;
-        if (uiCallbacks.onMusicUpdate) {
-          uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
-        }
-      }
       return;
     }
 
     elapsedTime += dt;
     hudThrottle += dt;
-    musicUiThrottle += dt;
     chromaticPulse = Math.max(0, chromaticPulse - dt * 1.8);
 
     const input = controls.update(dt);
@@ -1022,20 +1007,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     _musicMeta.thermalTelemetry = collectibles.getThermalTelemetry();
     audio.update(dt, plane.state, mode, thermalStrength, _musicMeta);
 
-    const nowAboveClouds = mode === 'playing' && _cloudState.cloudFactor > 0.7;
-    if (nowAboveClouds && !wasAboveClouds && elapsedTime - aboveCloudsToastAt > 18.0) {
-      aboveCloudsToastAt = elapsedTime;
-      if (uiCallbacks.onAboveClouds) uiCallbacks.onAboveClouds();
-    }
-    wasAboveClouds = nowAboveClouds;
-
-    if (musicUiThrottle >= 0.065) {
-      musicUiThrottle = 0;
-      if (uiCallbacks.onMusicUpdate) {
-        uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
-      }
-    }
-
     // 5. Reactive Comic Post-Process Effects
     const speedNorm = THREE.MathUtils.clamp((plane.state.speed - 32) / 20, 0, 1);
     const rollArc = plane.state.isBarrelRolling
@@ -1162,7 +1133,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     rollSparkleTimer = 0;
     lastBoostState = false;
     wasEnergyDepleted = false;
-    wasAboveClouds = false;
   }
 
   function startLevel(levelId = progress.selectedLevelId, { muted } = {}) {
@@ -1264,7 +1234,6 @@ export function createGame(canvas, uiCallbacks = {}) {
   function resumeGame() {
     if (mode !== 'paused') return;
     audio.init();
-    audio.setAuditionOpenFilter(false);
     audio.playUiPop();
     mode = 'playing';
     controls.setEnabled(true);
@@ -1487,53 +1456,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     }
   }
 
-  function setMusicVolume(v) {
-    const clamped = Math.max(0, Math.min(1, Number(v) || 0));
-    prefs.musicVolume = clamped;
-    audio.init();
-    audio.setMusicVolume(clamped);
-    savePrefs(prefs);
-  }
-
-  function setAdaptiveMusic(val) {
-    prefs.adaptiveMusic = Boolean(val);
-    audio.init();
-    audio.setAdaptiveMusic(prefs.adaptiveMusic);
-    savePrefs(prefs);
-  }
-
-  function setAuditionPreset(preset) {
-    audio.init();
-    audio.setAuditionPreset(preset);
-    if (uiCallbacks.onMusicUpdate) uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
-  }
-
-  function setAuditionOpenFilter(open) {
-    audio.setAuditionOpenFilter(open);
-  }
-
-  function toggleStemMute(id) {
-    audio.init();
-    const res = audio.toggleStemMute(id);
-    if (uiCallbacks.onMusicUpdate) uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
-    return res;
-  }
-
-  function toggleStemSolo(id) {
-    audio.init();
-    const res = audio.toggleStemSolo(id);
-    if (uiCallbacks.onMusicUpdate) uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
-    return res;
-  }
-
-  function resetMixerOverrides() {
-    audio.init();
-    prefs.adaptiveMusic = true;
-    audio.resetMixerOverrides();
-    savePrefs(prefs);
-    if (uiCallbacks.onMusicUpdate) uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
-  }
-
   function onResize() {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -1591,15 +1513,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     claimAdDoubleCoins,
     toggleMute,
     ensureAudioStarted,
-    setMusicVolume,
-    setAdaptiveMusic,
-    setAuditionPreset,
-    setAuditionOpenFilter,
-    toggleStemMute,
-    toggleStemSolo,
-    resetMixerOverrides,
-    getMusicSnapshot: () => audio.getMusicSnapshot(),
-    getStemDefs: () => STEM_DEFS,
     setInvertPitch,
     setQuality,
     setComicShaders,

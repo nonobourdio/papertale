@@ -53,20 +53,6 @@ const soundBtn = document.getElementById('sound-btn');
 const soundIconOn = document.getElementById('sound-icon-on');
 const soundIconOff = document.getElementById('sound-icon-off');
 
-const musicHudBtn = document.getElementById('music-hud-btn');
-const musicMoodLabel = document.getElementById('music-mood-label');
-const musicEqBars = document.querySelectorAll('.music-eq-bar');
-const mixerPopover = document.getElementById('mixer-popover');
-const closeMixerBtn = document.getElementById('close-mixer-btn');
-const mixerChordEl = document.getElementById('mixer-chord');
-const mixerBpmEl = document.getElementById('mixer-bpm');
-const mixerBiomeInstEl = document.getElementById('mixer-biome-inst');
-const mixerPresetBtns = document.querySelectorAll('.mixer-preset-btn[data-preset]');
-const mixerStemsList = document.getElementById('mixer-stems-list');
-const mixerVolSlider = document.getElementById('mixer-vol-slider');
-const mixerVolPct = document.getElementById('mixer-vol-pct');
-const mixerResetBtn = document.getElementById('mixer-reset-btn');
-
 const fullscreenBtn = document.getElementById('fullscreen-btn');
 const fullscreenIconEnter = document.getElementById('fullscreen-icon-enter');
 const fullscreenIconExit = document.getElementById('fullscreen-icon-exit');
@@ -166,8 +152,6 @@ const toggleComic = document.getElementById('toggle-comic');
 const toggleHalftone = document.getElementById('toggle-halftone');
 const toggleInvert = document.getElementById('toggle-invert');
 const toggleQuality = document.getElementById('toggle-quality');
-const toggleAdaptiveMusic = document.getElementById('toggle-adaptive-music');
-const pauseMixerBtn = document.getElementById('pause-mixer-btn');
 const resumeBtn = document.getElementById('resume-btn');
 const pauseRetryBtn = document.getElementById('pause-retry-btn');
 const pauseLevelsBtn = document.getElementById('pause-levels-btn');
@@ -234,7 +218,6 @@ function syncSoundIcons(muted) {
   soundBtn.setAttribute('aria-pressed', String(muted));
   soundIconOn.classList.toggle('hidden', muted);
   soundIconOff.classList.toggle('hidden', !muted);
-  musicHudBtn.classList.toggle('is-muted', muted);
 }
 
 const isFullscreenSupported = Boolean(
@@ -967,19 +950,6 @@ const game = createGame(canvas, {
     updateDragJoystick(drag);
   },
 
-  onMusicUpdate(snap) {
-    renderMusicTelemetry(snap);
-  },
-
-  onAboveClouds() {
-    if (performance.now() - lastMilestoneToastAt < 3800) return;
-    showTextBubble(
-      'ABOVE THE CLOUDS',
-      'Drums & drive melt away — Cloud Choir & Celesta take flight!',
-      3800
-    );
-  },
-
   onWaypointUpdate(wp) {
     updateWaypointIndicator(wp);
   },
@@ -1154,158 +1124,12 @@ const game = createGame(canvas, {
   },
 });
 
-// =========================================================================
-// LIVE 11-STEM MULTI-TRACK MUSIC HUD & SOUNDSCAPE MIXER
-// =========================================================================
-
-const MIXER_GROUP_TITLES = {
-  base: 'COZY FOUNDATION',
-  drive: 'SPEED & INTENSITY (HUSHES ABOVE CLOUDS)',
-  world: 'MELODY & BIOME SOLOIST',
-  clouds: 'ABOVE THE CLOUDS SANCTUARY',
-};
-
-const stemRowEls = {};
-let mixerOpen = false;
-let lastMoodAccent = 'cyan';
-let lastMoodTag = 'COZY';
-
-function buildMixerRows() {
-  const defs = game.getStemDefs();
-  mixerStemsList.innerHTML = '';
-  let lastGroup = '';
-
-  defs.forEach((def) => {
-    if (def.group !== lastGroup) {
-      lastGroup = def.group;
-      const gLabel = document.createElement('div');
-      gLabel.className = 'mixer-group-label';
-      gLabel.textContent = MIXER_GROUP_TITLES[def.group] || def.group;
-      mixerStemsList.appendChild(gLabel);
-    }
-
-    const row = document.createElement('div');
-    row.className = 'mixer-stem-row';
-    row.dataset.stem = def.id;
-    row.innerHTML = `
-      <span class="mixer-stem-name">
-        <span class="mixer-stem-dot" style="background:${def.color}"></span>
-        <span class="mixer-stem-title">${def.name}</span>
-      </span>
-      <div class="mixer-meter-track">
-        <span class="mixer-meter-fill" style="background:${def.color}"></span>
-      </div>
-      <span class="mixer-ms-group">
-        <button type="button" class="mixer-ms-btn" data-action="mute" title="Mute ${def.name}">M</button>
-        <button type="button" class="mixer-ms-btn" data-action="solo" title="Solo ${def.name}">S</button>
-      </span>
-    `;
-
-    const titleEl = row.querySelector('.mixer-stem-title');
-    const fillEl = row.querySelector('.mixer-meter-fill');
-    const muteBtn = row.querySelector('[data-action="mute"]');
-    const soloBtn = row.querySelector('[data-action="solo"]');
-
-    muteBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      game.playUiPop();
-      game.toggleStemMute(def.id);
-    });
-    soloBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      game.playUiPop();
-      game.toggleStemSolo(def.id);
-    });
-
-    stemRowEls[def.id] = { row, titleEl, fillEl, muteBtn, soloBtn };
-    mixerStemsList.appendChild(row);
-  });
-}
-
-function setMixerOpen(open) {
-  mixerOpen = Boolean(open);
-  mixerPopover.classList.toggle('hidden', !mixerOpen);
-  musicHudBtn.classList.toggle('is-open', mixerOpen);
-  musicHudBtn.setAttribute('aria-expanded', String(mixerOpen));
-  game.setAuditionOpenFilter(mixerOpen);
-  if (mixerOpen) {
-    game.ensureAudioStarted();
-    renderMusicTelemetry(game.getMusicSnapshot());
-  }
-}
-
-function renderMusicTelemetry(snap) {
-  if (!snap) return;
-
-  // 1. Always update the compact 7-bar HUD equalizer pill & mood badge
-  if (snap.moodTag !== lastMoodTag) {
-    lastMoodTag = snap.moodTag;
-    musicMoodLabel.textContent = snap.moodTag;
-  }
-  if (snap.moodAccent !== lastMoodAccent) {
-    musicHudBtn.classList.remove(`mood-${lastMoodAccent}`);
-    lastMoodAccent = snap.moodAccent;
-    musicHudBtn.classList.add(`mood-${lastMoodAccent}`);
-  }
-
-  const lvl = snap.levels;
-  const act = snap.activity;
-  const mutedGlobal = game.isMuted();
-  const eqValues = [
-    Math.max(lvl.strings, lvl.piano) * (0.65 + act.piano * 0.35),
-    lvl.harp * (0.6 + act.harp * 0.4),
-    lvl.bass * (0.6 + act.bass * 0.4),
-    lvl.drums * (0.55 + act.drums * 0.45),
-    Math.max(lvl.flute, lvl.biome) * (0.6 + Math.max(act.flute, act.biome) * 0.4),
-    Math.max(lvl.arp, lvl.brass) * (0.6 + Math.max(act.arp, act.brass) * 0.4),
-    Math.max(lvl.choir, lvl.celesta) * (0.65 + Math.max(act.choir, act.celesta) * 0.35),
-  ];
-
-  for (let i = 0; i < musicEqBars.length; i++) {
-    const v = mutedGlobal ? 0.14 : Math.max(0.14, Math.min(1, eqValues[i] || 0));
-    musicEqBars[i].style.transform = `scaleY(${v.toFixed(2)})`;
-  }
-
-  // 2. Update full 11-stem Mixer rows only when the popover is open
-  if (!mixerOpen) return;
-
-  mixerChordEl.textContent = snap.chordName;
-  mixerBpmEl.textContent = `${snap.bpm} BPM`;
-  mixerBiomeInstEl.textContent = snap.biomeInstrument;
-
-  mixerPresetBtns.forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.preset === snap.auditionPreset);
-  });
-
-  for (const [id, els] of Object.entries(stemRowEls)) {
-    const isMuted = Boolean(snap.muted[id]);
-    const isSolo = Boolean(snap.solo[id]);
-    const rawLevel = mutedGlobal ? 0 : lvl[id] || 0;
-    const bounce = rawLevel > 0.01 ? Math.min(1, rawLevel * (0.76 + (act[id] || 0) * 0.32)) : 0;
-
-    if (id === 'biome') {
-      els.titleEl.textContent = snap.biomeInstrument;
-    }
-    els.fillEl.style.transform = `scaleX(${bounce.toFixed(3)})`;
-    els.row.classList.toggle('is-muted', isMuted);
-    els.row.classList.toggle('is-solo', isSolo);
-    els.muteBtn.classList.toggle('is-mute-on', isMuted);
-    els.soloBtn.classList.toggle('is-solo-on', isSolo);
-  }
-}
-
-buildMixerRows();
-
 // Hydrate initial preferences & UI
 const initialPrefs = game.getPrefs();
 toggleComic.checked = initialPrefs.comicShaders;
 toggleHalftone.checked = initialPrefs.halftone;
 toggleInvert.checked = initialPrefs.invertPitch;
 toggleQuality.checked = initialPrefs.quality === 'crisp';
-toggleAdaptiveMusic.checked = initialPrefs.adaptiveMusic !== false;
-const initVolPct = Math.round((typeof initialPrefs.musicVolume === 'number' ? initialPrefs.musicVolume : 0.88) * 100);
-mixerVolSlider.value = String(initVolPct);
-mixerVolPct.textContent = `${initVolPct}%`;
 
 // Unlock cozy Home screen music cleanly on the first browser gesture
 const unlockAudioOnce = () => {
@@ -1318,7 +1142,6 @@ syncProgressUI(game.getProgress());
 syncModeUI(game.getMode());
 
 function launchSpecificLevel(levelId) {
-  if (mixerOpen) setMixerOpen(false);
   lastEnergyToastAt = 0;
   const res = game.startLevel(levelId);
   if (!res.ok) return;
@@ -1339,7 +1162,6 @@ function launchRun() {
     return;
   }
   const b = game.getBiome();
-  if (mixerOpen) setMixerOpen(false);
   lastEnergyToastAt = 0;
   triggerComicWipe(`${b.code} ${b.name.toUpperCase()}`);
   game.startEndless();
@@ -1362,10 +1184,6 @@ startBtn.addEventListener('click', (e) => {
 
 homeOverlay.addEventListener('click', (e) => {
   if (game.getMode() !== 'home') return;
-  if (mixerOpen) {
-    setMixerOpen(false);
-    return;
-  }
   if (!shopOverlay.classList.contains('hidden')) return;
   if (!levelsOverlay.classList.contains('hidden')) return;
   if (e.target.closest('.home-action-row, button, a, input')) return;
@@ -1501,59 +1319,7 @@ deathHomeBtn.addEventListener('click', () => {
   game.returnToHome();
 });
 
-// Top bar, music mixer, pause & settings events
-musicHudBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  game.ensureAudioStarted();
-  game.playUiPop();
-  setMixerOpen(!mixerOpen);
-  musicHudBtn.blur();
-});
-
-closeMixerBtn.addEventListener('click', () => {
-  game.playUiPop();
-  setMixerOpen(false);
-});
-
-mixerPresetBtns.forEach((btn) => {
-  btn.addEventListener('click', () => {
-    game.ensureAudioStarted();
-    game.playUiPop();
-    const preset = btn.dataset.preset;
-    game.setAuditionPreset(preset);
-    if (preset === 'auto') {
-      toggleAdaptiveMusic.checked = true;
-    }
-  });
-});
-
-mixerVolSlider.addEventListener('input', (e) => {
-  const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-  mixerVolPct.textContent = `${pct}%`;
-  game.setMusicVolume(pct / 100);
-});
-
-mixerResetBtn.addEventListener('click', () => {
-  game.playUiPop();
-  game.resetMixerOverrides();
-  toggleAdaptiveMusic.checked = true;
-  showTextBubble('ADAPTIVE MIX', 'Restored automatic speed & above-the-clouds stem mixing!', 2800);
-});
-
-pauseMixerBtn.addEventListener('click', () => {
-  game.ensureAudioStarted();
-  game.playUiPop();
-  setMixerOpen(!mixerOpen);
-});
-
-toggleAdaptiveMusic.addEventListener('change', (e) => {
-  game.playUiPop();
-  game.setAdaptiveMusic(e.target.checked);
-  if (!e.target.checked) {
-    showTextBubble('MANUAL MIXER', 'All 11 stems unlocked for custom mixing — press V to solo/mute!', 3200);
-  }
-});
-
+// Top bar, pause & settings events
 soundBtn.addEventListener('click', () => {
   const muted = game.toggleMute();
   syncSoundIcons(muted);
@@ -1631,10 +1397,6 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
 
   if (e.code === 'Escape') {
-    if (mixerOpen) {
-      setMixerOpen(false);
-      return;
-    }
     if (!shopOverlay.classList.contains('hidden')) {
       closeShop();
       return;
@@ -1667,7 +1429,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.code === 'Space' || e.code === 'Enter') {
-    if (mixerOpen || !shopOverlay.classList.contains('hidden') || !levelsOverlay.classList.contains('hidden')) return;
+    if (!shopOverlay.classList.contains('hidden') || !levelsOverlay.classList.contains('hidden')) return;
     if (game.getMode() === 'home' || game.getMode() === 'dead') {
       e.preventDefault();
       launchRun();
@@ -1683,13 +1445,6 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') {
     const muted = game.toggleMute();
     syncSoundIcons(muted);
-    return;
-  }
-
-  if (e.code === 'KeyV' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    game.ensureAudioStarted();
-    game.playUiPop();
-    setMixerOpen(!mixerOpen);
     return;
   }
 
