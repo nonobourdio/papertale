@@ -53,6 +53,20 @@ const soundBtn = document.getElementById('sound-btn');
 const soundIconOn = document.getElementById('sound-icon-on');
 const soundIconOff = document.getElementById('sound-icon-off');
 
+const musicHudBtn = document.getElementById('music-hud-btn');
+const musicMoodLabel = document.getElementById('music-mood-label');
+const musicEqBars = document.querySelectorAll('.music-eq-bar');
+const mixerPopover = document.getElementById('mixer-popover');
+const closeMixerBtn = document.getElementById('close-mixer-btn');
+const mixerChordEl = document.getElementById('mixer-chord');
+const mixerBpmEl = document.getElementById('mixer-bpm');
+const mixerBiomeInstEl = document.getElementById('mixer-biome-inst');
+const mixerPresetBtns = document.querySelectorAll('.mixer-preset-btn[data-preset]');
+const mixerStemsList = document.getElementById('mixer-stems-list');
+const mixerVolSlider = document.getElementById('mixer-vol-slider');
+const mixerVolPct = document.getElementById('mixer-vol-pct');
+const mixerResetBtn = document.getElementById('mixer-reset-btn');
+
 const fullscreenBtn = document.getElementById('fullscreen-btn');
 const fullscreenIconEnter = document.getElementById('fullscreen-icon-enter');
 const fullscreenIconExit = document.getElementById('fullscreen-icon-exit');
@@ -76,23 +90,14 @@ const touchBoostBtn = document.getElementById('touch-boost-btn');
 const dragIndicator = document.getElementById('drag-indicator');
 const dragKnob = document.getElementById('drag-knob');
 
-// Home Menu & Spotlight
+// Home Menu
 const homeOverlay = document.getElementById('home-overlay');
-const homeLevelSpotlight = document.getElementById('home-level-spotlight');
-const spotlightKicker = document.getElementById('spotlight-kicker');
-const spotlightMech = document.getElementById('spotlight-mech');
-const spotlightStars = document.getElementById('spotlight-stars');
-const spotlightTitle = document.getElementById('spotlight-title');
-const spotlightSub = document.getElementById('spotlight-sub');
 const startBtn = document.getElementById('start-btn');
 const openLevelsBtn = document.getElementById('open-levels-btn');
 const homeLevelsCount = document.getElementById('home-levels-count');
 const openShopBtn = document.getElementById('open-shop-btn');
 const homeShopDot = document.getElementById('home-shop-dot');
 const homePlanePill = document.getElementById('home-plane-pill');
-const homeChapterTabs = document.querySelectorAll('.chapter-tab[data-home-chapter]');
-const homeLevelGrid = document.getElementById('home-level-grid');
-const homeNextMilestone = document.getElementById('home-next-milestone');
 
 // Campaign Level Select Modal
 const levelsOverlay = document.getElementById('levels-overlay');
@@ -120,15 +125,7 @@ const shopPlanesGrid = document.getElementById('shop-planes-grid');
 const victoryOverlay = document.getElementById('victory-overlay');
 const victoryLevelBadge = document.getElementById('victory-level-badge');
 const victoryFirstClear = document.getElementById('victory-first-clear');
-const victoryBestTime = document.getElementById('victory-best-time');
 const victoryStarsRow = document.getElementById('victory-stars-row');
-const victoryCriteriaList = document.getElementById('victory-criteria-list');
-const victoryCoinsHero = document.getElementById('victory-coins-hero');
-const victoryRunCoins = document.getElementById('victory-run-coins');
-const victoryCoinBreakdown = document.getElementById('victory-coin-breakdown');
-const victoryTime = document.getElementById('victory-time');
-const victoryRings = document.getElementById('victory-rings');
-const victoryRolls = document.getElementById('victory-rolls');
 const victoryUnlockBanner = document.getElementById('victory-unlock-banner');
 const victoryAdBtn = document.getElementById('victory-ad-btn');
 const victoryAdLabel = document.getElementById('victory-ad-label');
@@ -144,23 +141,11 @@ const deathBiomeBadge = document.getElementById('death-biome-badge');
 const deathEnergyTag = document.getElementById('death-energy-tag');
 const deathHeading = document.getElementById('death-heading');
 const deathNewBest = document.getElementById('death-new-best');
-const deathCoinsHero = deathOverlay.querySelector('.death-coins-hero');
-const deathRunCoins = document.getElementById('death-run-coins');
-const deathBankTotal = document.getElementById('death-bank-total');
-const deathStat1Lbl = document.getElementById('death-stat1-lbl');
-const deathStat2Lbl = document.getElementById('death-stat2-lbl');
-const deathMeters = document.getElementById('death-meters');
-const deathBestMeters = document.getElementById('death-best-meters');
-const deathRings = document.getElementById('death-rings');
 const deathUnlockBanner = document.getElementById('death-unlock-banner');
-const deathMilestoneBox = document.getElementById('death-milestone-box');
-const deathMilestoneLabel = document.getElementById('death-milestone-label');
-const deathMilestoneProgress = document.getElementById('death-milestone-progress');
-const deathMilestoneFill = document.getElementById('death-milestone-fill');
-const deathLevelTip = document.getElementById('death-level-tip');
 const adDoubleBtn = document.getElementById('ad-double-btn');
 const adDoubleLabel = document.getElementById('ad-double-label');
 const deathRetryBtn = document.getElementById('death-retry-btn');
+const deathRetryLabel = document.getElementById('death-retry-label');
 const deathShopBtn = document.getElementById('death-shop-btn');
 const deathShopDot = document.getElementById('death-shop-dot');
 const deathLevelsBtn = document.getElementById('death-levels-btn');
@@ -180,8 +165,9 @@ const statBest = document.getElementById('stat-best');
 const toggleComic = document.getElementById('toggle-comic');
 const toggleHalftone = document.getElementById('toggle-halftone');
 const toggleInvert = document.getElementById('toggle-invert');
-const toggleMouse = document.getElementById('toggle-mouse');
 const toggleQuality = document.getElementById('toggle-quality');
+const toggleAdaptiveMusic = document.getElementById('toggle-adaptive-music');
+const pauseMixerBtn = document.getElementById('pause-mixer-btn');
 const resumeBtn = document.getElementById('resume-btn');
 const pauseRetryBtn = document.getElementById('pause-retry-btn');
 const pauseLevelsBtn = document.getElementById('pause-levels-btn');
@@ -211,22 +197,10 @@ let adSimTimer = null;
 let activeShopTab = 'upgrades';
 let shopReturnTarget = 'home'; // 'home' | 'dead' | 'victory'
 let levelsReturnTarget = 'home'; // 'home' | 'dead' | 'victory' | 'paused'
-let activeHomeChapter = 'intro';
 let activeLevelsModalTab = 'intro';
 
 function formatMeters(m) {
   return `${Math.max(0, Math.floor(m)).toLocaleString('en-US')}m`;
-}
-
-function formatTimeSec(sec) {
-  return `${Math.max(0, sec).toFixed(1)}s`;
-}
-
-function formatClock(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
 function formatStarString(stars) {
@@ -260,6 +234,7 @@ function syncSoundIcons(muted) {
   soundBtn.setAttribute('aria-pressed', String(muted));
   soundIconOn.classList.toggle('hidden', muted);
   soundIconOff.classList.toggle('hidden', !muted);
+  musicHudBtn.classList.toggle('is-muted', muted);
 }
 
 const isFullscreenSupported = Boolean(
@@ -351,110 +326,6 @@ function buildPlanePreviewSvg(plane) {
 }
 
 // =========================================================================
-// HOME SPOTLIGHT & QUICK LEVEL DECK
-// =========================================================================
-
-function renderHomeSpotlight(progress) {
-  if (progress.playMode === 'endless') {
-    const b = game.getBiome();
-    spotlightKicker.textContent = `FREE FLIGHT · ${b.code}`;
-    spotlightMech.textContent = `+${progress.coinsPerRing} COINS/RING`;
-    spotlightStars.textContent = `BEST ${formatMeters(progress.bestMeters)}`;
-    spotlightTitle.textContent = b.name;
-    spotlightSub.textContent = b.subtitle;
-    startBtn.textContent = 'TAP ANYWHERE FOR FREE FLIGHT';
-    return;
-  }
-
-  const lvl = game.getActiveLevel();
-  const rec = getLevelRecord(progress, lvl.id);
-  spotlightKicker.textContent = lvl.isIntro ? `LVL ${lvl.code} · INTRO` : `LVL ${lvl.code} · SAMPLE`;
-  spotlightMech.textContent = lvl.mechanicTag;
-  spotlightStars.textContent = formatStarString(rec.stars);
-  spotlightStars.setAttribute('aria-label', `${rec.stars} of 3 stars`);
-  spotlightTitle.textContent = lvl.name;
-  spotlightSub.textContent = lvl.subtitle;
-  startBtn.textContent = `TAP ANYWHERE TO FLY LVL ${lvl.code}`;
-}
-
-function setHomeChapter(chapterId) {
-  activeHomeChapter = chapterId;
-  homeChapterTabs.forEach((tab) => {
-    tab.classList.toggle('active', tab.dataset.homeChapter === activeHomeChapter);
-  });
-  renderHomeLevelDeck(game.getProgress());
-}
-
-function renderHomeLevelDeck(progress) {
-  const levels = game.getLevelList().filter((l) => l.chapter === activeHomeChapter);
-  homeLevelGrid.innerHTML = '';
-
-  levels.forEach((lvl) => {
-    const unlocked = isLevelUnlocked(progress, lvl);
-    const rec = getLevelRecord(progress, lvl.id);
-    const active = progress.playMode === 'level' && progress.selectedLevelId === lvl.id;
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `level-mini-card${active ? ' active' : ''}${unlocked ? '' : ' is-locked'}`;
-    btn.dataset.levelId = lvl.id;
-
-    const swatch = BIOME_COLORS[lvl.biome] || '#1a6dff';
-    const biomeLabel = BIOME_SHORT[lvl.biome] || 'COBALT';
-
-    btn.innerHTML = `
-      <div class="level-mini-top">
-        <span class="biome-card-num">${lvl.code}</span>
-        <span class="level-biome-dot">
-          <span class="level-biome-swatch" style="background:${swatch}"></span>
-          ${biomeLabel}
-        </span>
-      </div>
-      <div class="level-mini-name">${lvl.name}</div>
-      <div class="level-mini-mech">${lvl.mechanicTag}</div>
-      <div class="level-mini-foot">
-        <span class="mini-stars">${unlocked ? formatStarString(rec.stars) : 'LOCKED'}</span>
-        <span class="level-mini-badge">${active ? 'READY' : rec.completed ? 'CLEAR' : unlocked ? 'PLAY' : `LVL ${String(lvl.number - 1).padStart(2, '0')}`}</span>
-      </div>
-    `;
-
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (!unlocked) {
-        game.playUiPop();
-        showTextBubble(
-          'LOCKED LEVEL',
-          `Clear Level ${String(lvl.number - 1).padStart(2, '0')} to unlock ${lvl.name} — or toggle UNLOCK ALL inside All Levels!`,
-          4200
-        );
-        return;
-      }
-      if (active) {
-        launchRun();
-        return;
-      }
-      game.selectLevel(lvl.id);
-      showTextBubble(
-        `LVL ${lvl.code} · ${lvl.mechanicTag}`,
-        `${lvl.name} selected! Tap again or tap anywhere above to launch.`,
-        3200
-      );
-    });
-
-    homeLevelGrid.appendChild(btn);
-  });
-
-  if (progress.unlockAllPreview) {
-    homeNextMilestone.textContent = 'PREVIEW MODE · ALL 15 UNLOCKED';
-  } else if (progress.completedLevels >= progress.totalLevels) {
-    homeNextMilestone.textContent = `ALL ${progress.totalLevels} LEVELS CLEARED!`;
-  } else {
-    const nextNum = Math.min(progress.totalLevels, progress.highestUnlockedLevel);
-    homeNextMilestone.textContent = `UNLOCKED: ${nextNum} / ${progress.totalLevels}`;
-  }
-}
-
-// =========================================================================
 // CAMPAIGN LEVEL SELECT MODAL (ALL 15 LEVELS + PREVIEW UNLOCK + FREE FLIGHT)
 // =========================================================================
 
@@ -538,8 +409,8 @@ function renderLevelsModal(progress) {
     row.className = `level-row-card${selected ? ' is-selected' : ''}${rec.completed ? ' is-completed' : ''}${unlocked ? '' : ' is-locked'}`;
 
     const bestMeta = rec.completed
-      ? `BEST ${formatTimeSec(rec.bestTime || 0)} · ${rec.bestRings}/${lvl.rings.length} RINGS`
-      : `${lvl.rings.length} RINGS${lvl.timeLimit ? ` · ${lvl.timeLimit}s LIMIT` : ''} · +${lvl.clearReward} CLEAR BONUS`;
+      ? `BEST ${rec.bestRings}/${lvl.rings.length} RINGS`
+      : `${lvl.rings.length} RINGS · +${lvl.clearReward} CLEAR BONUS`;
 
     row.innerHTML = `
       <span class="level-row-num">${lvl.code}</span>
@@ -568,7 +439,6 @@ function renderLevelsModal(progress) {
     const playBtn = row.querySelector('button');
     playBtn.addEventListener('click', () => {
       if (!unlocked) return;
-      activeHomeChapter = lvl.chapter;
       closeLevelsModal(false);
       launchSpecificLevel(lvl.id);
     });
@@ -763,7 +633,6 @@ function renderVictoryScreen(summary) {
 
   victoryLevelBadge.textContent = `LVL ${lvl.code} · ${lvl.name.toUpperCase()}`;
   victoryFirstClear.classList.toggle('hidden', !summary.isFirstClear);
-  victoryBestTime.classList.toggle('hidden', !summary.isBestTime || summary.isFirstClear);
 
   // Animate 1–3 stars
   const starEls = victoryStarsRow.querySelectorAll('.victory-star');
@@ -774,29 +643,6 @@ function renderVictoryScreen(summary) {
       el.classList.add('is-earned');
     }
   });
-
-  // Render star criteria breakdown
-  victoryCriteriaList.innerHTML = '';
-  summary.criteria.forEach((c) => {
-    const li = document.createElement('li');
-    li.className = `victory-criteria-item${c.met ? ' is-met' : ''}`;
-    li.innerHTML = `
-      <span class="victory-criteria-star">${c.met ? '★' : '☆'}</span>
-      <span>${c.label}</span>
-    `;
-    victoryCriteriaList.appendChild(li);
-  });
-
-  victoryRunCoins.textContent = String(summary.totalRunCoins);
-  const parts = [`RINGS +${summary.ringCoins}`];
-  if (summary.firstClearBonus > 0) parts.push(`CLEAR +${summary.firstClearBonus}`);
-  if (summary.starBonus > 0) parts.push(`STARS +${summary.starBonus}`);
-  parts.push(`BANK: ${summary.totalCoins}`);
-  victoryCoinBreakdown.textContent = parts.join(' · ');
-
-  victoryTime.textContent = formatTimeSec(summary.time);
-  victoryRings.textContent = `${summary.rings}/${summary.totalRings}`;
-  victoryRolls.textContent = String(summary.rollCatches);
 
   if (summary.unlockedNextLevel) {
     victoryUnlockBanner.textContent = `UNLOCKED LVL ${summary.unlockedNextLevel.code}: ${summary.unlockedNextLevel.name.toUpperCase()}!`;
@@ -812,12 +658,15 @@ function renderVictoryScreen(summary) {
     victoryAdBtn.disabled = true;
     victoryAdBtn.classList.add('is-claimed');
     victoryAdLabel.textContent = '2× COINS CLAIMED!';
+    victoryAdBtn.title = '2× coins already claimed';
   } else if (summary.totalRunCoins <= 0) {
     victoryAdBtn.disabled = true;
-    victoryAdLabel.textContent = 'NO COINS TO DOUBLE';
+    victoryAdLabel.textContent = '2× COINS';
+    victoryAdBtn.title = 'No coins to double';
   } else {
     victoryAdBtn.disabled = false;
-    victoryAdLabel.textContent = `WATCH AD · 2× COINS (+${summary.totalRunCoins})`;
+    victoryAdLabel.textContent = '2× COINS';
+    victoryAdBtn.title = `2× coins (+${summary.totalRunCoins})`;
   }
 
   if (summary.nextLevel) {
@@ -836,47 +685,16 @@ function renderDeathScreen(summary) {
     const lvl = summary.level;
     deathBiomeBadge.textContent = `LVL ${lvl.code} · ${lvl.name.toUpperCase()}`;
     deathEnergyTag.classList.toggle('hidden', !summary.crashOutOfEnergy);
-    deathHeading.textContent =
-      summary.failReason === 'timeout'
-        ? "TIME'S UP!"
-        : summary.crashSurface === 'water'
-          ? 'SPLASHED!'
-          : 'CRASHED!';
+    deathHeading.textContent = summary.crashSurface === 'water' ? 'SPLASHED!' : 'CRASHED!';
     deathNewBest.classList.add('hidden');
-
-    deathRunCoins.textContent = String(summary.runCoins);
-    deathBankTotal.textContent = `TOTAL BANK: ${summary.totalCoins} COINS`;
-
-    deathStat1Lbl.textContent = 'PROGRESS';
-    deathStat2Lbl.textContent = 'TIME';
-    deathMeters.textContent = `${summary.levelProgressPct}%`;
-    deathBestMeters.textContent = formatTimeSec(summary.levelTime);
-    deathRings.textContent = `${summary.runRings}/${summary.levelTotalRings}`;
-
     deathUnlockBanner.classList.add('hidden');
-    deathMilestoneLabel.textContent = 'DISTANCE TO FINISH GATE';
-    deathMilestoneProgress.textContent = `${summary.levelProgressPct}%`;
-    deathMilestoneFill.style.width = `${summary.levelProgressPct}%`;
-    deathLevelTip.textContent = `TIP: ${lvl.tip}`;
-    deathLevelTip.classList.remove('hidden');
-    deathMilestoneBox.classList.remove('hidden');
-    deathRetryBtn.textContent = `RETRY LVL ${lvl.code}`;
+    deathRetryLabel.textContent = `RETRY LVL ${lvl.code}`;
   } else {
     deathBiomeBadge.textContent = `${summary.biome.code} ${summary.biome.name.toUpperCase()}`;
     deathEnergyTag.classList.toggle('hidden', !summary.crashOutOfEnergy);
     deathHeading.textContent = summary.crashSurface === 'water' ? 'SPLASHED!' : 'CRASHED!';
     deathNewBest.classList.toggle('hidden', !summary.isNewBest);
 
-    deathRunCoins.textContent = String(summary.runCoins);
-    deathBankTotal.textContent = `TOTAL BANK: ${summary.totalCoins} COINS`;
-
-    deathStat1Lbl.textContent = 'DISTANCE';
-    deathStat2Lbl.textContent = 'BEST RUN';
-    deathMeters.textContent = formatMeters(summary.runMeters);
-    deathBestMeters.textContent = formatMeters(summary.bestMeters);
-    deathRings.textContent = String(summary.runRings);
-
-    deathLevelTip.classList.add('hidden');
     if (summary.unlockedBiomes.length > 0) {
       const names = summary.unlockedBiomes
         .map((b) => `${b.code} ${b.name.toUpperCase()} (+${b.coinValue} COINS/RING)`)
@@ -886,18 +704,7 @@ function renderDeathScreen(summary) {
     } else {
       deathUnlockBanner.classList.add('hidden');
     }
-
-    if (summary.nextLockedBiome) {
-      const goal = summary.nextLockedBiome.unlockMeters;
-      const pct = Math.min(100, Math.round((summary.bestMeters / goal) * 100));
-      deathMilestoneLabel.textContent = `NEXT: ${summary.nextLockedBiome.name.toUpperCase()}`;
-      deathMilestoneProgress.textContent = `${formatMeters(summary.bestMeters)} / ${formatMeters(goal)}`;
-      deathMilestoneFill.style.width = `${pct}%`;
-      deathMilestoneBox.classList.remove('hidden');
-    } else {
-      deathMilestoneBox.classList.add('hidden');
-    }
-    deathRetryBtn.textContent = 'FLY AGAIN';
+    deathRetryLabel.textContent = 'FLY AGAIN';
   }
 
   deathShopDot.classList.toggle('hidden', !summary.canAffordShop);
@@ -907,12 +714,15 @@ function renderDeathScreen(summary) {
     adDoubleBtn.disabled = true;
     adDoubleBtn.classList.add('is-claimed');
     adDoubleLabel.textContent = '2× COINS CLAIMED!';
+    adDoubleBtn.title = '2× coins already claimed';
   } else if (summary.runCoins <= 0) {
     adDoubleBtn.disabled = true;
-    adDoubleLabel.textContent = 'PASS RINGS TO UNLOCK 2× AD';
+    adDoubleLabel.textContent = '2× COINS';
+    adDoubleBtn.title = 'Collect rings to unlock 2× coins';
   } else {
     adDoubleBtn.disabled = false;
-    adDoubleLabel.textContent = `WATCH AD · 2× COINS (+${summary.runCoins})`;
+    adDoubleLabel.textContent = '2× COINS';
+    adDoubleBtn.title = `2× coins (+${summary.runCoins})`;
   }
 }
 
@@ -933,7 +743,7 @@ function renderPauseGoals() {
   `;
   pauseGoalsBox.classList.remove('hidden');
   pauseStat2Lbl.textContent = 'RINGS';
-  pauseStat3Lbl.textContent = 'TIME';
+  pauseStat3Lbl.textContent = 'GATE';
 }
 
 function syncProgressUI(progress) {
@@ -944,8 +754,6 @@ function syncProgressUI(progress) {
   deathShopDot.classList.toggle('hidden', !progress.canAffordShop);
   victoryShopDot.classList.toggle('hidden', !progress.canAffordShop);
 
-  renderHomeSpotlight(progress);
-  renderHomeLevelDeck(progress);
   if (!shopOverlay.classList.contains('hidden')) {
     renderShop(progress);
   }
@@ -967,12 +775,14 @@ function syncHeaderTag(data) {
 }
 
 function syncModeUI(mode) {
+  canvas.classList.toggle('is-playing', mode === 'playing');
+
   if (mode === 'home') {
     homeOverlay.classList.remove('hidden', 'is-hiding');
     homeTopStats.classList.remove('hidden');
     flightHudLeft.classList.add('hidden');
     tutorialCard.classList.add('hidden');
-    waypointIndicator.classList.add('hidden');
+    hideWaypointIndicator();
     biomePill.classList.add('hidden');
     hudBottom.classList.add('hidden');
     touchRollBtn.classList.add('hidden');
@@ -984,6 +794,9 @@ function syncModeUI(mode) {
     menuIconClose.classList.add('hidden');
     syncProgressUI(game.getProgress());
   } else if (mode === 'playing') {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
     homeOverlay.classList.add('is-hiding');
     setTimeout(() => {
       if (game.getMode() !== 'home') homeOverlay.classList.add('hidden');
@@ -1006,7 +819,7 @@ function syncModeUI(mode) {
   } else if (mode === 'paused') {
     renderPauseGoals();
     pauseOverlay.classList.remove('hidden');
-    waypointIndicator.classList.add('hidden');
+    hideWaypointIndicator();
     touchRollBtn.classList.add('hidden');
     touchBoostBtn.classList.add('hidden');
     menuIconBars.classList.add('hidden');
@@ -1018,7 +831,7 @@ function syncModeUI(mode) {
     levelsOverlay.classList.add('hidden');
     victoryOverlay.classList.add('hidden');
     tutorialCard.classList.add('hidden');
-    waypointIndicator.classList.add('hidden');
+    hideWaypointIndicator();
     hudBottom.classList.add('hidden');
     touchRollBtn.classList.add('hidden');
     touchBoostBtn.classList.add('hidden');
@@ -1033,7 +846,7 @@ function syncModeUI(mode) {
     levelsOverlay.classList.add('hidden');
     deathOverlay.classList.add('hidden');
     tutorialCard.classList.add('hidden');
-    waypointIndicator.classList.add('hidden');
+    hideWaypointIndicator();
     hudBottom.classList.add('hidden');
     touchRollBtn.classList.add('hidden');
     touchBoostBtn.classList.add('hidden');
@@ -1047,6 +860,71 @@ function syncModeUI(mode) {
 let lastMilestoneToastAt = 0;
 let lastEnergyToastAt = 0;
 let energyRefillPopTimer = null;
+
+let viewportW = window.innerWidth;
+let viewportH = window.innerHeight;
+function syncViewportSize() {
+  viewportW = window.innerWidth;
+  viewportH = window.innerHeight;
+}
+window.addEventListener('resize', syncViewportSize);
+document.addEventListener('fullscreenchange', syncViewportSize);
+document.addEventListener('webkitfullscreenchange', syncViewportSize);
+
+let waypointVisible = false;
+let waypointKind = '';
+let waypointLabelText = '';
+let waypointArrowTransform = '';
+
+function hideWaypointIndicator() {
+  if (waypointVisible) {
+    waypointVisible = false;
+    waypointIndicator.classList.add('hidden');
+  }
+}
+
+function updateWaypointIndicator(wp) {
+  const showWaypoint =
+    game.getMode() === 'playing' &&
+    wp &&
+    wp.visible &&
+    (wp.offscreen || wp.kind === 'gate' || (wp.kind === 'roll' && wp.distance < 120));
+
+  if (!showWaypoint) {
+    hideWaypointIndicator();
+    return;
+  }
+
+  if (!waypointVisible) {
+    waypointVisible = true;
+    waypointIndicator.classList.remove('hidden');
+  }
+
+  if (waypointKind !== wp.kind) {
+    waypointKind = wp.kind;
+    waypointIndicator.classList.toggle('is-roll', wp.kind === 'roll');
+    waypointIndicator.classList.toggle('is-ring', wp.kind === 'ring');
+  }
+
+  const px = wp.screenX * viewportW;
+  const py = wp.screenY * viewportH;
+  waypointIndicator.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) translate(-50%, -50%)`;
+
+  const arrowTransform = wp.offscreen
+    ? `rotate(${((wp.angle * 180) / Math.PI).toFixed(1)}deg)`
+    : 'rotate(90deg)';
+  if (waypointArrowTransform !== arrowTransform) {
+    waypointArrowTransform = arrowTransform;
+    waypointArrow.style.transform = arrowTransform;
+  }
+
+  const prefix = wp.kind === 'gate' ? 'FINISH' : wp.kind === 'roll' ? 'ROLL' : 'RING';
+  const nextLabel = `${prefix} ${wp.distance}m`;
+  if (waypointLabelText !== nextLabel) {
+    waypointLabelText = nextLabel;
+    waypointLabel.textContent = nextLabel;
+  }
+}
 
 const DRAG_KNOB_MAX_RADIUS = 68;
 const DRAG_KNOB_SCALE = 0.9;
@@ -1087,6 +965,23 @@ function updateDragJoystick(drag) {
 const game = createGame(canvas, {
   onDragUpdate(drag) {
     updateDragJoystick(drag);
+  },
+
+  onMusicUpdate(snap) {
+    renderMusicTelemetry(snap);
+  },
+
+  onAboveClouds() {
+    if (performance.now() - lastMilestoneToastAt < 3800) return;
+    showTextBubble(
+      'ABOVE THE CLOUDS',
+      'Drums & drive melt away — Cloud Choir & Celesta take flight!',
+      3800
+    );
+  },
+
+  onWaypointUpdate(wp) {
+    updateWaypointIndicator(wp);
   },
 
   onModeChange(mode) {
@@ -1191,20 +1086,12 @@ const game = createGame(canvas, {
 
     if (data.isLevelMode && data.level) {
       runMetersVal.textContent = `${data.runRings}/${data.levelTotalRings} RINGS`;
-      if (data.levelTimeLimit) {
-        const rem = Math.max(0, data.levelTimeLimit - data.levelTime);
-        meterGoalLbl.textContent = `${rem.toFixed(1)}s LEFT · ${data.levelDistToGate}m`;
-        meterGoalLbl.classList.toggle('is-urgent', rem <= 6.0);
-      } else {
-        meterGoalLbl.textContent = `${formatClock(data.levelTime)} · ${data.levelDistToGate}m GATE`;
-        meterGoalLbl.classList.remove('is-urgent');
-      }
+      meterGoalLbl.textContent = `${data.levelDistToGate}m GATE`;
       meterFill.style.transform = `scaleX(${Math.max(0, Math.min(1, data.levelProgressRatio)).toFixed(3)})`;
       statMeters.textContent = `${data.runRings}/${data.levelTotalRings}`;
-      statBest.textContent = formatTimeSec(data.levelTime);
+      statBest.textContent = `${data.levelDistToGate}m`;
     } else {
       runMetersVal.textContent = formatMeters(data.runMeters);
-      meterGoalLbl.classList.remove('is-urgent');
       statMeters.textContent = formatMeters(data.runMeters);
       statBest.textContent = formatMeters(data.bestMeters);
       if (data.nextLockedBiome) {
@@ -1217,37 +1104,6 @@ const game = createGame(canvas, {
         const ratio = data.bestMeters > 0 ? Math.min(1, data.runMeters / data.bestMeters) : 1;
         meterFill.style.transform = `scaleX(${ratio.toFixed(3)})`;
       }
-    }
-
-    // 3D-to-2D Floating Waypoint Pointer (shown when offscreen or guiding to Finish Gate / Roll Ring)
-    const wp = data.waypoint;
-    const showWaypoint =
-      data.mode === 'playing' &&
-      wp &&
-      wp.visible &&
-      (wp.offscreen || wp.kind === 'gate' || (wp.kind === 'roll' && wp.distance < 120));
-    if (showWaypoint) {
-      waypointIndicator.classList.remove('hidden');
-      waypointIndicator.classList.toggle('is-roll', wp.kind === 'roll');
-      waypointIndicator.classList.toggle('is-ring', wp.kind === 'ring');
-
-      const px = Math.round(wp.screenX * window.innerWidth);
-      const py = Math.round(
-        (wp.offscreen ? wp.screenY : Math.max(0.15, wp.screenY - 0.07)) * window.innerHeight
-      );
-      waypointIndicator.style.transform = `translate3d(${px}px, ${py}px, 0) translate(-50%, -50%)`;
-
-      if (wp.offscreen) {
-        const deg = Math.round((wp.angle * 180) / Math.PI);
-        waypointArrow.style.transform = `rotate(${deg}deg)`;
-      } else {
-        waypointArrow.style.transform = 'rotate(90deg)';
-      }
-
-      const prefix = wp.kind === 'gate' ? 'FINISH' : wp.kind === 'roll' ? 'ROLL' : 'RING';
-      waypointLabel.textContent = `${prefix} ${wp.distance}m`;
-    } else {
-      waypointIndicator.classList.add('hidden');
     }
 
     // Flight Energy bar
@@ -1298,22 +1154,171 @@ const game = createGame(canvas, {
   },
 });
 
+// =========================================================================
+// LIVE 11-STEM MULTI-TRACK MUSIC HUD & SOUNDSCAPE MIXER
+// =========================================================================
+
+const MIXER_GROUP_TITLES = {
+  base: 'COZY FOUNDATION',
+  drive: 'SPEED & INTENSITY (HUSHES ABOVE CLOUDS)',
+  world: 'MELODY & BIOME SOLOIST',
+  clouds: 'ABOVE THE CLOUDS SANCTUARY',
+};
+
+const stemRowEls = {};
+let mixerOpen = false;
+let lastMoodAccent = 'cyan';
+let lastMoodTag = 'COZY';
+
+function buildMixerRows() {
+  const defs = game.getStemDefs();
+  mixerStemsList.innerHTML = '';
+  let lastGroup = '';
+
+  defs.forEach((def) => {
+    if (def.group !== lastGroup) {
+      lastGroup = def.group;
+      const gLabel = document.createElement('div');
+      gLabel.className = 'mixer-group-label';
+      gLabel.textContent = MIXER_GROUP_TITLES[def.group] || def.group;
+      mixerStemsList.appendChild(gLabel);
+    }
+
+    const row = document.createElement('div');
+    row.className = 'mixer-stem-row';
+    row.dataset.stem = def.id;
+    row.innerHTML = `
+      <span class="mixer-stem-name">
+        <span class="mixer-stem-dot" style="background:${def.color}"></span>
+        <span class="mixer-stem-title">${def.name}</span>
+      </span>
+      <div class="mixer-meter-track">
+        <span class="mixer-meter-fill" style="background:${def.color}"></span>
+      </div>
+      <span class="mixer-ms-group">
+        <button type="button" class="mixer-ms-btn" data-action="mute" title="Mute ${def.name}">M</button>
+        <button type="button" class="mixer-ms-btn" data-action="solo" title="Solo ${def.name}">S</button>
+      </span>
+    `;
+
+    const titleEl = row.querySelector('.mixer-stem-title');
+    const fillEl = row.querySelector('.mixer-meter-fill');
+    const muteBtn = row.querySelector('[data-action="mute"]');
+    const soloBtn = row.querySelector('[data-action="solo"]');
+
+    muteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      game.playUiPop();
+      game.toggleStemMute(def.id);
+    });
+    soloBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      game.playUiPop();
+      game.toggleStemSolo(def.id);
+    });
+
+    stemRowEls[def.id] = { row, titleEl, fillEl, muteBtn, soloBtn };
+    mixerStemsList.appendChild(row);
+  });
+}
+
+function setMixerOpen(open) {
+  mixerOpen = Boolean(open);
+  mixerPopover.classList.toggle('hidden', !mixerOpen);
+  musicHudBtn.classList.toggle('is-open', mixerOpen);
+  musicHudBtn.setAttribute('aria-expanded', String(mixerOpen));
+  game.setAuditionOpenFilter(mixerOpen);
+  if (mixerOpen) {
+    game.ensureAudioStarted();
+    renderMusicTelemetry(game.getMusicSnapshot());
+  }
+}
+
+function renderMusicTelemetry(snap) {
+  if (!snap) return;
+
+  // 1. Always update the compact 7-bar HUD equalizer pill & mood badge
+  if (snap.moodTag !== lastMoodTag) {
+    lastMoodTag = snap.moodTag;
+    musicMoodLabel.textContent = snap.moodTag;
+  }
+  if (snap.moodAccent !== lastMoodAccent) {
+    musicHudBtn.classList.remove(`mood-${lastMoodAccent}`);
+    lastMoodAccent = snap.moodAccent;
+    musicHudBtn.classList.add(`mood-${lastMoodAccent}`);
+  }
+
+  const lvl = snap.levels;
+  const act = snap.activity;
+  const mutedGlobal = game.isMuted();
+  const eqValues = [
+    Math.max(lvl.strings, lvl.piano) * (0.65 + act.piano * 0.35),
+    lvl.harp * (0.6 + act.harp * 0.4),
+    lvl.bass * (0.6 + act.bass * 0.4),
+    lvl.drums * (0.55 + act.drums * 0.45),
+    Math.max(lvl.flute, lvl.biome) * (0.6 + Math.max(act.flute, act.biome) * 0.4),
+    Math.max(lvl.arp, lvl.brass) * (0.6 + Math.max(act.arp, act.brass) * 0.4),
+    Math.max(lvl.choir, lvl.celesta) * (0.65 + Math.max(act.choir, act.celesta) * 0.35),
+  ];
+
+  for (let i = 0; i < musicEqBars.length; i++) {
+    const v = mutedGlobal ? 0.14 : Math.max(0.14, Math.min(1, eqValues[i] || 0));
+    musicEqBars[i].style.transform = `scaleY(${v.toFixed(2)})`;
+  }
+
+  // 2. Update full 11-stem Mixer rows only when the popover is open
+  if (!mixerOpen) return;
+
+  mixerChordEl.textContent = snap.chordName;
+  mixerBpmEl.textContent = `${snap.bpm} BPM`;
+  mixerBiomeInstEl.textContent = snap.biomeInstrument;
+
+  mixerPresetBtns.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.preset === snap.auditionPreset);
+  });
+
+  for (const [id, els] of Object.entries(stemRowEls)) {
+    const isMuted = Boolean(snap.muted[id]);
+    const isSolo = Boolean(snap.solo[id]);
+    const rawLevel = mutedGlobal ? 0 : lvl[id] || 0;
+    const bounce = rawLevel > 0.01 ? Math.min(1, rawLevel * (0.76 + (act[id] || 0) * 0.32)) : 0;
+
+    if (id === 'biome') {
+      els.titleEl.textContent = snap.biomeInstrument;
+    }
+    els.fillEl.style.transform = `scaleX(${bounce.toFixed(3)})`;
+    els.row.classList.toggle('is-muted', isMuted);
+    els.row.classList.toggle('is-solo', isSolo);
+    els.muteBtn.classList.toggle('is-mute-on', isMuted);
+    els.soloBtn.classList.toggle('is-solo-on', isSolo);
+  }
+}
+
+buildMixerRows();
+
 // Hydrate initial preferences & UI
 const initialPrefs = game.getPrefs();
 toggleComic.checked = initialPrefs.comicShaders;
 toggleHalftone.checked = initialPrefs.halftone;
 toggleInvert.checked = initialPrefs.invertPitch;
-toggleMouse.checked = initialPrefs.mouseFollow;
 toggleQuality.checked = initialPrefs.quality === 'crisp';
+toggleAdaptiveMusic.checked = initialPrefs.adaptiveMusic !== false;
+const initVolPct = Math.round((typeof initialPrefs.musicVolume === 'number' ? initialPrefs.musicVolume : 0.88) * 100);
+mixerVolSlider.value = String(initVolPct);
+mixerVolPct.textContent = `${initVolPct}%`;
 
-activeHomeChapter = game.getActiveLevel().chapter || 'intro';
-homeChapterTabs.forEach((tab) => {
-  tab.classList.toggle('active', tab.dataset.homeChapter === activeHomeChapter);
-});
+// Unlock cozy Home screen music cleanly on the first browser gesture
+const unlockAudioOnce = () => {
+  game.ensureAudioStarted();
+};
+window.addEventListener('pointerdown', unlockAudioOnce, { once: true, passive: true });
+window.addEventListener('keydown', unlockAudioOnce, { once: true, passive: true });
+
 syncProgressUI(game.getProgress());
 syncModeUI(game.getMode());
 
 function launchSpecificLevel(levelId) {
+  if (mixerOpen) setMixerOpen(false);
   lastEnergyToastAt = 0;
   const res = game.startLevel(levelId);
   if (!res.ok) return;
@@ -1334,6 +1339,7 @@ function launchRun() {
     return;
   }
   const b = game.getBiome();
+  if (mixerOpen) setMixerOpen(false);
   lastEnergyToastAt = 0;
   triggerComicWipe(`${b.code} ${b.name.toUpperCase()}`);
   game.startEndless();
@@ -1354,17 +1360,15 @@ startBtn.addEventListener('click', (e) => {
   launchRun();
 });
 
-homeLevelSpotlight.addEventListener('click', (e) => {
-  e.stopPropagation();
-  if (game.getMode() !== 'home') return;
-  launchRun();
-});
-
 homeOverlay.addEventListener('click', (e) => {
   if (game.getMode() !== 'home') return;
+  if (mixerOpen) {
+    setMixerOpen(false);
+    return;
+  }
   if (!shopOverlay.classList.contains('hidden')) return;
   if (!levelsOverlay.classList.contains('hidden')) return;
-  if (e.target.closest('.home-action-row, .home-biome-deck, button, a, input')) return;
+  if (e.target.closest('.home-action-row, button, a, input')) return;
   launchRun();
 });
 
@@ -1377,14 +1381,6 @@ homeStarsBtn.addEventListener('click', () => {
 openLevelsBtn.addEventListener('click', () => openLevelsModal('home'));
 openShopBtn.addEventListener('click', () => openShop('upgrades', 'home'));
 homePlanePill.addEventListener('click', () => openShop('planes', 'home'));
-
-homeChapterTabs.forEach((tab) => {
-  tab.addEventListener('click', (e) => {
-    e.stopPropagation();
-    game.playUiPop();
-    setHomeChapter(tab.dataset.homeChapter);
-  });
-});
 
 // Level Select Modal events
 closeLevelsBtn.addEventListener('click', () => closeLevelsModal(true));
@@ -1425,7 +1421,7 @@ shopTabs.forEach((tab) => {
 });
 
 // Shared Watch Ad 2x Coins handler (works on both Death & Victory overlays)
-function runAdDoubleFlow(btn, labelEl, heroCard, isVictory) {
+function runAdDoubleFlow(btn, labelEl, isVictory) {
   if (btn.disabled) return;
   game.playUiPop();
   btn.disabled = true;
@@ -1436,10 +1432,6 @@ function runAdDoubleFlow(btn, labelEl, heroCard, isVictory) {
     if (res.ok) {
       if (isVictory) renderVictoryScreen(res.summary);
       else renderDeathScreen(res.summary);
-      heroCard.classList.remove('pop');
-      void heroCard.offsetWidth;
-      heroCard.classList.add('pop');
-      setTimeout(() => heroCard.classList.remove('pop'), 350);
       showTextBubble('2× REWARD!', `Doubled your coins (+${res.bonus} bonus coins added to your bank)!`, 4200);
     }
   }, 650);
@@ -1447,7 +1439,7 @@ function runAdDoubleFlow(btn, labelEl, heroCard, isVictory) {
 
 // Victory Menu events
 victoryAdBtn.addEventListener('click', () => {
-  runAdDoubleFlow(victoryAdBtn, victoryAdLabel, victoryCoinsHero, true);
+  runAdDoubleFlow(victoryAdBtn, victoryAdLabel, true);
 });
 
 victoryNextBtn.addEventListener('click', () => {
@@ -1455,7 +1447,6 @@ victoryNextBtn.addEventListener('click', () => {
   if (victoryNextBtn.dataset.hasNext === 'true') {
     const res = game.startNextLevel();
     if (res.ok) {
-      setHomeChapter(res.level.chapter);
       triggerComicWipe(`LVL ${res.level.code} · ${res.level.name.toUpperCase()}`);
       if (!res.level.courseHints || res.level.courseHints.length === 0) {
         setTimeout(() => {
@@ -1486,7 +1477,7 @@ victoryLevelsBtn.addEventListener('click', () => {
 
 // Death / Fail Menu events
 adDoubleBtn.addEventListener('click', () => {
-  runAdDoubleFlow(adDoubleBtn, adDoubleLabel, deathCoinsHero, false);
+  runAdDoubleFlow(adDoubleBtn, adDoubleLabel, false);
 });
 
 deathRetryBtn.addEventListener('click', () => {
@@ -1510,7 +1501,59 @@ deathHomeBtn.addEventListener('click', () => {
   game.returnToHome();
 });
 
-// Top bar, pause & settings events
+// Top bar, music mixer, pause & settings events
+musicHudBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  game.ensureAudioStarted();
+  game.playUiPop();
+  setMixerOpen(!mixerOpen);
+  musicHudBtn.blur();
+});
+
+closeMixerBtn.addEventListener('click', () => {
+  game.playUiPop();
+  setMixerOpen(false);
+});
+
+mixerPresetBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    game.ensureAudioStarted();
+    game.playUiPop();
+    const preset = btn.dataset.preset;
+    game.setAuditionPreset(preset);
+    if (preset === 'auto') {
+      toggleAdaptiveMusic.checked = true;
+    }
+  });
+});
+
+mixerVolSlider.addEventListener('input', (e) => {
+  const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+  mixerVolPct.textContent = `${pct}%`;
+  game.setMusicVolume(pct / 100);
+});
+
+mixerResetBtn.addEventListener('click', () => {
+  game.playUiPop();
+  game.resetMixerOverrides();
+  toggleAdaptiveMusic.checked = true;
+  showTextBubble('ADAPTIVE MIX', 'Restored automatic speed & above-the-clouds stem mixing!', 2800);
+});
+
+pauseMixerBtn.addEventListener('click', () => {
+  game.ensureAudioStarted();
+  game.playUiPop();
+  setMixerOpen(!mixerOpen);
+});
+
+toggleAdaptiveMusic.addEventListener('change', (e) => {
+  game.playUiPop();
+  game.setAdaptiveMusic(e.target.checked);
+  if (!e.target.checked) {
+    showTextBubble('MANUAL MIXER', 'All 11 stems unlocked for custom mixing — press V to solo/mute!', 3200);
+  }
+});
+
 soundBtn.addEventListener('click', () => {
   const muted = game.toggleMute();
   syncSoundIcons(muted);
@@ -1554,10 +1597,6 @@ toggleInvert.addEventListener('change', (e) => {
   game.playUiPop();
   game.setInvertPitch(e.target.checked);
 });
-toggleMouse.addEventListener('change', (e) => {
-  game.playUiPop();
-  game.setMouseFollow(e.target.checked);
-});
 toggleQuality.addEventListener('change', (e) => {
   game.playUiPop();
   game.setQuality(e.target.checked ? 'crisp' : 'cozy');
@@ -1592,6 +1631,10 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
 
   if (e.code === 'Escape') {
+    if (mixerOpen) {
+      setMixerOpen(false);
+      return;
+    }
     if (!shopOverlay.classList.contains('hidden')) {
       closeShop();
       return;
@@ -1601,13 +1644,17 @@ window.addEventListener('keydown', (e) => {
       return;
     }
     if (game.getMode() === 'playing') game.pauseGame();
-    else if (game.getMode() === 'paused') game.resumeGame();
+    else if (game.getMode() === 'paused' && !game.wasPausedByPointerLockRecently()) {
+      game.resumeGame();
+    }
     return;
   }
 
   if (e.code === 'KeyP') {
     if (game.getMode() === 'playing') game.pauseGame();
-    else if (game.getMode() === 'paused') game.resumeGame();
+    else if (game.getMode() === 'paused' && !game.wasPausedByPointerLockRecently()) {
+      game.resumeGame();
+    }
     return;
   }
 
@@ -1620,7 +1667,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.code === 'Space' || e.code === 'Enter') {
-    if (!shopOverlay.classList.contains('hidden') || !levelsOverlay.classList.contains('hidden')) return;
+    if (mixerOpen || !shopOverlay.classList.contains('hidden') || !levelsOverlay.classList.contains('hidden')) return;
     if (game.getMode() === 'home' || game.getMode() === 'dead') {
       e.preventDefault();
       launchRun();
@@ -1636,6 +1683,13 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') {
     const muted = game.toggleMute();
     syncSoundIcons(muted);
+    return;
+  }
+
+  if (e.code === 'KeyV' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    game.ensureAudioStarted();
+    game.playUiPop();
+    setMixerOpen(!mixerOpen);
     return;
   }
 

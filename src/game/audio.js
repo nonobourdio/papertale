@@ -1,34 +1,66 @@
 /**
- * Playful comic-cozy procedural Web Audio soundscape for Papertale.
- * Zero audio files — synthesizes dynamic gliding breeze, pentatonic kalimba chimes,
- * starfall harp arpeggios, bouncy cartoon bubble pops, event fanfares, biome chords,
- * and tactile UI pops.
+ * Playful comic-cozy procedural Web Audio soundscape & multi-track music system for Papertale.
+ * Zero external audio files — pairs the 11-stem adaptive multi-track soundtrack (`music.js`)
+ * with dynamic gliding breeze, chord-locked pentatonic ring chimes, barrel roll swooshes,
+ * thermal harmonics, event fanfares, and tactile UI pops.
  */
+
+import {
+  BIOME_SOLOIST_LABELS,
+  STEM_DEFS,
+  STEM_IDS,
+  createMusicEngine,
+} from './music.js';
+import { createThermalAudioEngine } from './thermalAudio.js';
+
+export { BIOME_SOLOIST_LABELS, STEM_DEFS, STEM_IDS };
 
 const CHIME_SCALE = [
   293.66, 329.63, 369.99, 440.0, 493.88,
   587.33, 659.25, 739.99, 880.0, 987.77, 1174.66,
 ];
 
-const AMBIENT_CHORDS = [
-  [146.83, 220.0, 277.18, 329.63], // Dmaj9
-  [123.47, 185.0, 220.0, 293.66],  // Bm7
-  [196.0, 246.94, 293.66, 369.99], // Gmaj7
-  [164.81, 220.0, 277.18, 329.63], // A6/9
-];
-
 export function createAudioEngine() {
   let ctx = null;
   let masterGain = null;
+  let sfxGain = null;
   let windFilter = null;
   let windGain = null;
-  let thermalGain = null;
   let delayNode = null;
   let noiseBuffer = null;
-  let padTimer = 0;
-  let chordIdx = 0;
   let muted = false;
   let initialized = false;
+
+  const music = createMusicEngine();
+  const thermalAudio = createThermalAudioEngine();
+
+  // Reusable zero-allocation input state passed to music.update()
+  const _musicState = {
+    mode: 'home',
+    speed: 26,
+    cloudFactor: 0,
+    inCloudBand: 0,
+    altitudeAboveGround: 24,
+    isBoosting: false,
+    isSkimming: false,
+    isOverWater: false,
+    thermalStrength: 0,
+    thermalHeightRatio: 0,
+    energy: 1,
+    isEnergyDepleted: false,
+    ringStreak: 0,
+    biomeId: 'cobalt',
+    isLevelMode: false,
+    levelProgressRatio: 0,
+  };
+
+  const _fallbackThermalTel = {
+    strength: 0,
+    proximity: 0,
+    pan: 0,
+    heightRatio: 0,
+    coreRatio: 0,
+  };
 
   function init() {
     if (initialized) {
@@ -48,22 +80,26 @@ export function createAudioEngine() {
     initialized = true;
 
     masterGain = ctx.createGain();
-    masterGain.gain.value = muted ? 0.0001 : 0.72;
+    masterGain.gain.value = muted ? 0.0001 : 0.78;
     masterGain.connect(ctx.destination);
 
-    // Airy shimmer echo bus
+    sfxGain = ctx.createGain();
+    sfxGain.gain.value = 0.96;
+    sfxGain.connect(masterGain);
+
+    // Airy shimmer echo bus for chimes & UI
     delayNode = ctx.createDelay(1.0);
-    delayNode.delayTime.value = 0.25;
+    delayNode.delayTime.value = 0.2778; // Synced to 108 BPM eighth-note groove!
     const delayFeedback = ctx.createGain();
     delayFeedback.gain.value = 0.34;
     const delayFilter = ctx.createBiquadFilter();
     delayFilter.type = 'lowpass';
-    delayFilter.frequency.value = 2400;
+    delayFilter.frequency.value = 2500;
 
     delayNode.connect(delayFilter);
     delayFilter.connect(delayFeedback);
     delayFeedback.connect(delayNode);
-    delayFilter.connect(masterGain);
+    delayFilter.connect(sfxGain);
 
     // Continuous pink-tinted breeze loop
     const bufferLen = ctx.sampleRate * 2.5;
@@ -95,27 +131,14 @@ export function createAudioEngine() {
 
     noiseSrc.connect(windFilter);
     windFilter.connect(windGain);
-    windGain.connect(masterGain);
+    windGain.connect(sfxGain);
     noiseSrc.start();
 
-    // Thermal updraft fifth shimmer
-    thermalGain = ctx.createGain();
-    thermalGain.gain.value = 0.0001;
-    const thFilter = ctx.createBiquadFilter();
-    thFilter.type = 'lowpass';
-    thFilter.frequency.value = 1450;
+    // Initialize 11-stem adaptive multi-track soundtrack
+    music.init(ctx, masterGain);
 
-    [440, 659.25].forEach((freq) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      osc.connect(thFilter);
-      osc.start();
-    });
-    thFilter.connect(thermalGain);
-    thermalGain.connect(masterGain);
-
-    triggerAmbientChord();
+    // Initialize redesigned 5-layer spatialized thermal wind engine (chord-locked to live score!)
+    thermalAudio.init(ctx, sfxGain, delayNode, music.getActiveChordFrequencies);
   }
 
   function playTone(freq, amp, decay, delayOffset = 0, type = 'sine', useEcho = true) {
@@ -131,50 +154,31 @@ export function createAudioEngine() {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + decay);
 
     osc.connect(gain);
-    gain.connect(masterGain);
+    gain.connect(sfxGain);
     if (useEcho && delayNode) gain.connect(delayNode);
     osc.start(now);
     osc.stop(now + decay + 0.05);
   }
 
-  function triggerAmbientChord() {
-    if (!ctx || muted || ctx.state !== 'running') return;
-    const now = ctx.currentTime;
-    const chord = AMBIENT_CHORDS[chordIdx % AMBIENT_CHORDS.length];
-    chordIdx++;
-
-    const padFilter = ctx.createBiquadFilter();
-    padFilter.type = 'lowpass';
-    padFilter.frequency.value = 720;
-    padFilter.connect(masterGain);
-
-    chord.forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
-      osc.frequency.value = freq;
-
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.02, now + 2.6);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 9.2);
-
-      osc.connect(gain);
-      gain.connect(padFilter);
-      osc.start(now);
-      osc.stop(now + 9.4);
-    });
-  }
-
+  /**
+   * Chord-locked ring chime: voices directly from the active soundtrack bar's chord
+   * so every golden circle feels like playing the live multi-track score!
+   */
   function playRingChime(streak = 1, stylish = false) {
-    const idx = Math.min(CHIME_SCALE.length - 1, Math.max(0, (streak - 1) % CHIME_SCALE.length));
-    const freq = CHIME_SCALE[idx];
-    playTone(freq, 0.14, 0.95, 0, 'sine', true);
+    const activeScale = initialized ? music.getActiveChordFrequencies() : CHIME_SCALE;
+    const pool = activeScale && activeScale.length > 0 ? activeScale : CHIME_SCALE;
+    const idx = Math.min(pool.length - 1, Math.max(0, (streak - 1) % pool.length));
+    const freq = pool[idx];
+    const upperIdx = Math.min(pool.length - 1, idx + 2);
+    const harmFreq = pool[upperIdx];
+
+    playTone(freq, 0.145, 0.95, 0, 'sine', true);
     playTone(freq * 2.0, 0.055, 0.45, 0.015, 'triangle', true);
-    playTone(freq * 1.5, 0.07, 0.55, 0.055, 'sine', true);
+    playTone(harmFreq, 0.075, 0.62, 0.055, 'sine', true);
     if (stylish) {
-      playTone(freq * 2.0, 0.085, 0.65, 0.04, 'sine', true);
-      playTone(freq * 2.5, 0.065, 0.55, 0.09, 'triangle', true);
-      playTone(freq * 3.0, 0.05, 0.6, 0.14, 'sine', true);
+      playTone(freq * 2.0, 0.09, 0.68, 0.04, 'sine', true);
+      playTone(harmFreq * 1.5, 0.065, 0.58, 0.09, 'triangle', true);
+      playTone(pool[pool.length - 1] * 2.0, 0.048, 0.65, 0.14, 'sine', true);
     }
   }
 
@@ -182,6 +186,9 @@ export function createAudioEngine() {
     if (!ctx || muted || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     const dirPitch = dir < 0 ? 0.96 : 1.04;
+
+    // Trigger synchronized multi-track filter whip & chord-locked harp/perc flourish!
+    music.triggerBarrelRollFlourish(dir);
 
     // 1. Filtered pink-noise aerodynamic paper whoosh sweep
     if (noiseBuffer) {
@@ -201,7 +208,7 @@ export function createAudioEngine() {
 
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(masterGain);
+      gain.connect(sfxGain);
       src.start(now, Math.random() * 1.2, 0.5);
     }
 
@@ -218,7 +225,7 @@ export function createAudioEngine() {
     oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.44);
 
     osc.connect(oscGain);
-    oscGain.connect(masterGain);
+    oscGain.connect(sfxGain);
     if (delayNode) oscGain.connect(delayNode);
     osc.start(now);
     osc.stop(now + 0.46);
@@ -241,7 +248,7 @@ export function createAudioEngine() {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
 
     osc.connect(gain);
-    gain.connect(masterGain);
+    gain.connect(sfxGain);
     osc.start(now);
     osc.stop(now + 0.35);
 
@@ -290,7 +297,7 @@ export function createAudioEngine() {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
 
     osc.connect(gain);
-    gain.connect(masterGain);
+    gain.connect(sfxGain);
     osc.start(now);
     osc.stop(now + 0.07);
   }
@@ -309,7 +316,7 @@ export function createAudioEngine() {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
 
     osc.connect(gain);
-    gain.connect(masterGain);
+    gain.connect(sfxGain);
     osc.start(now);
     osc.stop(now + 0.36);
   }
@@ -332,7 +339,7 @@ export function createAudioEngine() {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
 
     osc.connect(gain);
-    gain.connect(masterGain);
+    gain.connect(sfxGain);
     osc.start(now);
     osc.stop(now + 0.4);
 
@@ -341,6 +348,7 @@ export function createAudioEngine() {
 
   function playEnergyRecovered() {
     if (!ctx || muted || ctx.state !== 'running') return;
+    music.triggerClutchDropIn();
     playTone(440.0, 0.09, 0.42, 0.0, 'triangle', true);
     playTone(587.33, 0.1, 0.48, 0.055, 'sine', true);
     playTone(880.0, 0.11, 0.62, 0.11, 'sine', true);
@@ -367,54 +375,79 @@ export function createAudioEngine() {
     playTone(880.0, 0.095, 0.48, 0.06, 'sine', true);
   }
 
-  function playCountdownTick(urgent = false) {
-    if (!ctx || muted || ctx.state !== 'running') return;
-    playTone(urgent ? 880.0 : 659.25, urgent ? 0.08 : 0.055, 0.12, 0, 'triangle', false);
-  }
-
-  function update(dt, planeState, mode, thermalStrength) {
+  function update(dt, planeState, mode, thermalStrength, musicMeta = null) {
     if (!ctx || !initialized) return;
 
-    if (ctx.state === 'running' && !muted) {
-      padTimer += dt;
-      if (padTimer >= 9.5) {
-        padTimer = 0;
-        triggerAmbientChord();
-      }
+    const cloudFactor = musicMeta ? musicMeta.cloudFactor || 0 : 0;
+    const inCloudBand = musicMeta ? musicMeta.inCloudBand || 0 : 0;
+    const thermalTel = (musicMeta && musicMeta.thermalTelemetry) || _fallbackThermalTel;
+    if (!musicMeta || !musicMeta.thermalTelemetry) {
+      _fallbackThermalTel.strength = thermalStrength;
+      _fallbackThermalTel.proximity = thermalStrength > 0 ? 1 : 0;
+      _fallbackThermalTel.pan = 0;
+      _fallbackThermalTel.heightRatio = 0.5;
+      _fallbackThermalTel.coreRatio = thermalStrength;
     }
 
+    // 1. Update 11-stem adaptive multi-track soundtrack
+    _musicState.mode = mode;
+    _musicState.speed = planeState.speed;
+    _musicState.cloudFactor = cloudFactor;
+    _musicState.inCloudBand = inCloudBand;
+    _musicState.altitudeAboveGround = planeState.altitudeAboveGround;
+    _musicState.isBoosting = planeState.isBoosting;
+    _musicState.isSkimming = planeState.isSkimming;
+    _musicState.isOverWater = planeState.isOverWater;
+    _musicState.thermalStrength = thermalStrength;
+    _musicState.thermalHeightRatio = thermalTel.heightRatio || 0;
+    _musicState.energy = planeState.energy;
+    _musicState.isEnergyDepleted = planeState.isEnergyDepleted;
+    _musicState.ringStreak = musicMeta ? musicMeta.ringStreak || 0 : 0;
+    _musicState.biomeId = musicMeta ? musicMeta.biomeId || 'cobalt' : 'cobalt';
+    _musicState.isLevelMode = Boolean(musicMeta && musicMeta.isLevelMode);
+    _musicState.levelProgressRatio = musicMeta ? musicMeta.levelProgressRatio || 0 : 0;
+
+    music.update(dt, _musicState);
+
+    // 2. Update 5-layer spatialized thermal wind experience
+    thermalAudio.update(dt, thermalTel, planeState, mode);
+
+    // 3. Dynamic gliding wind (softens into silky air above clouds & yields cleanly to thermal vortex!)
     const now = ctx.currentTime;
     const speedNorm = Math.max(0, Math.min(1, (planeState.speed - 16) / 36));
-    const activeFactor = mode === 'playing' ? 1.0 : mode === 'dead' ? 0.12 : 0.3;
+    const activeFactor =
+      mode === 'playing' ? 1.0 : mode === 'paused' ? 0.14 : mode === 'dead' ? 0.1 : 0.24;
     const rollArc = planeState.isBarrelRolling
       ? Math.sin((planeState.barrelRollProgress || 0) * Math.PI)
       : 0;
     const depletedShift = mode === 'playing' && planeState.isEnergyDepleted ? -75 : 0;
+    const cloudAirSoften = 1.0 - cloudFactor * 0.42;
+    const thermalYield = 1.0 - thermalStrength * 0.44;
 
     const targetFreq = Math.max(
       170,
-      260 +
-        speedNorm * 680 +
-        (planeState.isBoosting ? 200 : 0) +
+      (260 +
+        speedNorm * 640 +
+        (planeState.isBoosting ? 185 : 0) +
         (planeState.isSkimming ? 140 : 0) +
         rollArc * 360 +
-        depletedShift
+        depletedShift) *
+        (1.0 + cloudFactor * 0.22)
     );
     const targetGain =
-      (0.042 + speedNorm * 0.125 + (planeState.isSkimming ? 0.045 : 0) + rollArc * 0.065) *
-      activeFactor;
+      (0.032 + speedNorm * 0.105 + (planeState.isSkimming ? 0.04 : 0) + rollArc * 0.055) *
+      activeFactor *
+      cloudAirSoften *
+      thermalYield;
 
     windFilter.frequency.setTargetAtTime(targetFreq, now, 0.12);
     windGain.gain.setTargetAtTime(targetGain, now, 0.15);
-
-    const targetThermal = thermalStrength > 0.05 && mode === 'playing' ? 0.045 * thermalStrength : 0.0001;
-    thermalGain.gain.setTargetAtTime(targetThermal, now, 0.18);
   }
 
   function setMuted(isMuted) {
     muted = Boolean(isMuted);
     if (masterGain && ctx) {
-      masterGain.gain.setTargetAtTime(muted ? 0.0001 : 0.72, ctx.currentTime, 0.08);
+      masterGain.gain.setTargetAtTime(muted ? 0.0001 : 0.78, ctx.currentTime, 0.08);
     }
   }
 
@@ -423,6 +456,7 @@ export function createAudioEngine() {
   }
 
   function dispose() {
+    music.dispose();
     if (ctx) {
       ctx.close().catch(() => {});
       ctx = null;
@@ -446,9 +480,20 @@ export function createAudioEngine() {
     playEnergyRecovered,
     playLevelVictoryFanfare,
     playTutorialStepCheck,
-    playCountdownTick,
     setMuted,
     isMuted,
+    // Multi-track adaptive music API
+    getMusicSnapshot: music.getSnapshot,
+    setMusicVolume: music.setMusicVolume,
+    getMusicVolume: music.getMusicVolume,
+    setAdaptiveMusic: music.setAdaptiveEnabled,
+    isAdaptiveMusic: music.isAdaptiveEnabled,
+    setAuditionPreset: music.setAuditionPreset,
+    getAuditionPreset: music.getAuditionPreset,
+    setAuditionOpenFilter: music.setAuditionOpenFilter,
+    toggleStemMute: music.toggleStemMute,
+    toggleStemSolo: music.toggleStemSolo,
+    resetMixerOverrides: music.resetMixerOverrides,
     dispose,
   };
 }

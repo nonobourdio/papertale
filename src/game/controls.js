@@ -1,15 +1,18 @@
 /**
- * Effortless unified input controller for Papertale.
- * Combines smooth keyboard steering (WASD / Arrow keys + Space/Shift breeze boost
- * + Q/E or double-tap A/D/Arrows for barrel rolls), click/touch-and-drag gliding
- * directly on the canvas, and optional hands-free mouse follow.
+ * Unified input controller for Papertale.
+ * - PC: locks and hides the mouse cursor inside the game window via Pointer Lock
+ *   during flight, tracking clamped virtual cursor position from relative mouse movement
+ *   (with seamless fallback if Pointer Lock is unavailable), Spacebar triggers a barrel
+ *   roll toward the virtual mouse side, and Shift turns on Breeze Boost.
+ * - Touch / Pen: preserves canvas drag-joystick steering plus touch BOOST & ROLL buttons.
  */
 export function createControls(canvas, options = {}) {
   const keys = new Set();
 
   let invertPitch = Boolean(options.invertPitch);
-  let mouseFollow = Boolean(options.mouseFollow);
   const onDragChange = typeof options.onDragChange === 'function' ? options.onDragChange : null;
+  const onPointerLockExit =
+    typeof options.onPointerLockExit === 'function' ? options.onPointerLockExit : null;
   let enabled = false;
 
   // Smoothed final analog axes + buffered barrel roll trigger
@@ -21,7 +24,7 @@ export function createControls(canvas, options = {}) {
     hasUserMoved: false,
   };
 
-  // Drag joystick state (works for both mouse drag and touch drag)
+  // Drag joystick state (touch / pen only)
   const drag = {
     active: false,
     pointerId: null,
@@ -34,38 +37,194 @@ export function createControls(canvas, options = {}) {
     pitch: 0,
   };
 
-  // Optional mouse-follow normalized offset from screen center
+  // Live PC mouse / virtual locked cursor position (always tracked for barrel roll direction)
+  const mousePos = {
+    clientX: 0,
+    clientY: 0,
+    nx: 0, // -1 left edge, +1 right edge
+    ny: 0, // -1 top edge, +1 bottom edge
+    hasPosition: false,
+  };
+
+  // PC mouse-position steering state
   const pointerFollow = {
     steer: 0,
     pitch: 0,
     active: false,
   };
 
+  // Pointer Lock state (keeps OS cursor hidden & trapped inside the game window during PC flight)
+  let isPointerLocked = false;
+  let lockAimX = 0;
+  let lockAimY = 0;
+  let lastInputWasTouch = false;
+
   let boostButtonHeld = false;
 
-  // Barrel roll input buffer & double-tap tracker
-  const DOUBLE_TAP_MS = 280;
+  // Fallback guard against accidental pitch dives right after clicking a menu button
+  let lastMouseUpTime = -Infinity;
+  let awaitMouseMove = false;
+  let enableOriginX = 0;
+  let enableOriginY = 0;
+
+  // Barrel roll input buffer
   const ROLL_BUFFER_SEC = 0.14;
-  let lastTapDir = 0;
-  let lastTapTime = 0;
   let pendingRollDir = 0;
   let pendingRollTimer = 0;
   let lastSteerSide = 1;
 
   const DRAG_MAX_RADIUS = 84;
+  const MOUSE_DEADZONE = 0.06;
+  const MOUSE_FULL_EDGE = 0.84;
+  const LOCK_DEADZONE = 0.08;
+  const LOCK_SPIKE_DISCARD = 420;
+  const LOCK_MAX_DELTA = 220;
+  const VERTICAL_SENSITIVITY = 0.5;
+  const ENABLE_MOVE_THRESHOLD_PX = 4;
 
   function emitDrag() {
     if (onDragChange) onDragChange(drag);
+  }
+
+  function mapAxis(v, deadzone, fullEdge) {
+    const abs = Math.abs(v);
+    if (abs <= deadzone) return 0;
+    const norm = Math.min(1, (abs - deadzone) / (fullEdge - deadzone));
+    return Math.sign(v) * Math.pow(norm, 1.15);
+  }
+
+  function requestPointerLock() {
+    if (lastInputWasTouch || !canvas || typeof canvas.requestPointerLock !== 'function') return;
+    if (typeof document !== 'undefined' && document.pointerLockElement === canvas) return;
+    try {
+      const res = canvas.requestPointerLock();
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => {});
+      }
+    } catch {
+      // Ignore if browser rejects pointer lock outside user gesture or during cooldown
+    }
+  }
+
+  function exitPointerLock() {
+    if (
+      typeof document !== 'undefined' &&
+      document.pointerLockElement === canvas &&
+      typeof document.exitPointerLock === 'function'
+    ) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // Ignore if already unlocked
+      }
+    }
+  }
+
+  function updateMouseCoords(clientX, clientY) {
+    const w = window.innerWidth || 1;
+    const h = window.innerHeight || 1;
+    const nx = Math.max(-1, Math.min(1, (clientX / w) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, (clientY / h) * 2 - 1));
+
+    mousePos.clientX = clientX;
+    mousePos.clientY = clientY;
+    mousePos.nx = nx;
+    mousePos.ny = ny;
+    mousePos.hasPosition = true;
+
+    pointerFollow.steer = mapAxis(nx, MOUSE_DEADZONE, MOUSE_FULL_EDGE);
+    // Mouse above screen center (ny < 0) climbs (+pitch); below center (ny > 0) dives (-pitch)
+    pointerFollow.pitch = -mapAxis(ny, MOUSE_DEADZONE, MOUSE_FULL_EDGE) * VERTICAL_SENSITIVITY;
+
+    if (Math.abs(nx) > 0.01) {
+      lastSteerSide = nx < 0 ? -1 : 1;
+    }
+  }
+
+  function applyLockedMovement(rawDx, rawDy) {
+    if (Math.abs(rawDx) > LOCK_SPIKE_DISCARD || Math.abs(rawDy) > LOCK_SPIKE_DISCARD) {
+      return;
+    }
+    const dx = Math.max(-LOCK_MAX_DELTA, Math.min(LOCK_MAX_DELTA, rawDx));
+    const dy = Math.max(-LOCK_MAX_DELTA, Math.min(LOCK_MAX_DELTA, rawDy));
+
+    const radiusX = Math.max(160, Math.min((window.innerWidth || 1280) * 0.42, 420));
+    const radiusY = Math.max(120, Math.min((window.innerHeight || 720) * 0.42, 300));
+
+    lockAimX = Math.max(-1, Math.min(1, lockAimX + dx / radiusX));
+    lockAimY = Math.max(-1, Math.min(1, lockAimY + (dy / radiusY) * VERTICAL_SENSITIVITY));
+
+    mousePos.nx = lockAimX;
+    mousePos.ny = lockAimY;
+    mousePos.hasPosition = true;
+
+    pointerFollow.steer = mapAxis(lockAimX, LOCK_DEADZONE, 1.0);
+    // Moving mouse up (negative dy -> negative lockAimY) climbs (+pitch); down dives (-pitch)
+    pointerFollow.pitch = -mapAxis(lockAimY, LOCK_DEADZONE, 1.0);
+    pointerFollow.active = true;
+
+    if (Math.abs(lockAimX) > 0.01) {
+      lastSteerSide = lockAimX < 0 ? -1 : 1;
+    }
+    if (Math.abs(pointerFollow.steer) > 0.04 || Math.abs(pointerFollow.pitch) > 0.04) {
+      input.hasUserMoved = true;
+    }
+  }
+
+  function onPointerLockChange() {
+    const locked = typeof document !== 'undefined' && document.pointerLockElement === canvas;
+    const wasLocked = isPointerLocked;
+    isPointerLocked = locked;
+
+    if (locked) {
+      if (!enabled) {
+        // Never stay pointer-locked on a menu screen
+        exitPointerLock();
+        return;
+      }
+      if (pointerFollow.active && mousePos.hasPosition) {
+        // Seamless handoff if player clicked canvas to re-lock mid-flight
+        lockAimX = Math.max(-1, Math.min(1, mousePos.nx));
+        lockAimY = Math.max(-1, Math.min(1, mousePos.ny));
+      } else {
+        // Fresh launch/resume starts dead-center for calm, level takeoff
+        lockAimX = 0;
+        lockAimY = 0;
+        mousePos.nx = 0;
+        mousePos.ny = 0;
+        mousePos.hasPosition = true;
+        pointerFollow.steer = 0;
+        pointerFollow.pitch = 0;
+      }
+      awaitMouseMove = false;
+      pointerFollow.active = true;
+    } else if (wasLocked && enabled) {
+      pointerFollow.active = false;
+      pointerFollow.steer = 0;
+      pointerFollow.pitch = 0;
+      if (onPointerLockExit) onPointerLockExit();
+    }
+  }
+
+  function resolveMouseRollDir() {
+    if (mousePos.hasPosition) {
+      if (mousePos.nx < -0.001) return -1;
+      if (mousePos.nx > 0.001) return 1;
+    }
+    if (Math.abs(input.steer) > 0.12) {
+      return input.steer < 0 ? -1 : 1;
+    }
+    return lastSteerSide;
   }
 
   function queueBarrelRoll(dir) {
     if (!enabled) return;
     let resolved = dir;
     if (!resolved) {
-      if (Math.abs(input.steer) > 0.12) {
-        resolved = input.steer < 0 ? -1 : 1;
+      if (drag.active) {
+        resolved = Math.abs(drag.steer) > 0.12 ? (drag.steer < 0 ? -1 : 1) : lastSteerSide;
       } else {
-        resolved = lastSteerSide;
+        resolved = resolveMouseRollDir();
       }
     }
     pendingRollDir = resolved < 0 ? -1 : 1;
@@ -83,60 +242,23 @@ export function createControls(canvas, options = {}) {
   }
 
   function onKeyDown(e) {
-    if (
-      e.code === 'ArrowUp' ||
-      e.code === 'ArrowDown' ||
-      e.code === 'ArrowLeft' ||
-      e.code === 'ArrowRight' ||
-      e.code === 'Space'
-    ) {
-      if (enabled) e.preventDefault();
-    }
-    keys.add(e.code);
+    lastInputWasTouch = false;
 
-    if (!enabled || e.repeat) return;
-
-    if (e.code === 'KeyQ') {
-      queueBarrelRoll(-1);
-      return;
-    }
-    if (e.code === 'KeyE') {
-      queueBarrelRoll(1);
-      return;
-    }
-
-    if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
-      input.hasUserMoved = true;
-      lastSteerSide = -1;
-      const now = performance.now();
-      if (lastTapDir === -1 && now - lastTapTime <= DOUBLE_TAP_MS) {
-        queueBarrelRoll(-1);
-        lastTapDir = 0;
-        lastTapTime = 0;
-      } else {
-        lastTapDir = -1;
-        lastTapTime = now;
+    if (e.code === 'Space') {
+      if (enabled) {
+        e.preventDefault();
+        if (!e.repeat) {
+          queueBarrelRoll(0);
+        }
       }
       return;
     }
 
-    if (e.code === 'KeyD' || e.code === 'ArrowRight') {
-      input.hasUserMoved = true;
-      lastSteerSide = 1;
-      const now = performance.now();
-      if (lastTapDir === 1 && now - lastTapTime <= DOUBLE_TAP_MS) {
-        queueBarrelRoll(1);
-        lastTapDir = 0;
-        lastTapTime = 0;
-      } else {
-        lastTapDir = 1;
-        lastTapTime = now;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      keys.add(e.code);
+      if (enabled) {
+        input.hasUserMoved = true;
       }
-      return;
-    }
-
-    if (e.code === 'KeyW' || e.code === 'KeyS' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
-      input.hasUserMoved = true;
     }
   }
 
@@ -152,12 +274,16 @@ export function createControls(canvas, options = {}) {
     drag.pointerType = '';
     drag.steer = 0;
     drag.pitch = 0;
+    pointerFollow.active = false;
+    pointerFollow.steer = 0;
+    pointerFollow.pitch = 0;
+    lockAimX = 0;
+    lockAimY = 0;
+    awaitMouseMove = false;
     boostButtonHeld = false;
     pendingRollDir = 0;
     pendingRollTimer = 0;
     input.barrelRollDir = 0;
-    lastTapDir = 0;
-    lastTapTime = 0;
     if (wasDragging) emitDrag();
   }
 
@@ -165,17 +291,34 @@ export function createControls(canvas, options = {}) {
     if (enabled) e.preventDefault();
   }
 
+  function onWindowPointerDown(e) {
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      lastInputWasTouch = true;
+    } else if (e.pointerType === 'mouse') {
+      lastInputWasTouch = false;
+    }
+  }
+
   function onPointerDown(e) {
-    if (!enabled) return;
-    if (e.pointerType === 'mouse' && e.button === 2) {
-      e.preventDefault();
-      queueBarrelRoll(0);
+    if (e.pointerType === 'mouse') {
+      lastInputWasTouch = false;
+      if (enabled && !isPointerLocked) {
+        requestPointerLock();
+      }
+      if (!isPointerLocked) {
+        updateMouseCoords(e.clientX, e.clientY);
+      }
       return;
     }
-    if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      lastInputWasTouch = true;
+    }
+    if (!enabled) return;
+    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+
     drag.active = true;
     drag.pointerId = e.pointerId;
-    drag.pointerType = e.pointerType || '';
+    drag.pointerType = e.pointerType;
     drag.startX = e.clientX;
     drag.startY = e.clientY;
     drag.curX = e.clientX;
@@ -192,6 +335,31 @@ export function createControls(canvas, options = {}) {
   }
 
   function onPointerMove(e) {
+    if (e.pointerType === 'mouse') {
+      lastInputWasTouch = false;
+
+      if (isPointerLocked) {
+        if (!enabled) return;
+        applyLockedMovement(e.movementX || 0, e.movementY || 0);
+        return;
+      }
+
+      updateMouseCoords(e.clientX, e.clientY);
+      if (!enabled) return;
+
+      if (awaitMouseMove) {
+        const moved = Math.hypot(e.clientX - enableOriginX, e.clientY - enableOriginY);
+        if (moved < ENABLE_MOVE_THRESHOLD_PX) return;
+        awaitMouseMove = false;
+      }
+
+      pointerFollow.active = true;
+      if (Math.abs(pointerFollow.steer) > 0.04 || Math.abs(pointerFollow.pitch) > 0.04) {
+        input.hasUserMoved = true;
+      }
+      return;
+    }
+
     if (!enabled) return;
 
     if (drag.active && e.pointerId === drag.pointerId) {
@@ -203,24 +371,23 @@ export function createControls(canvas, options = {}) {
       // Dragging up on screen climbs by default (dy < 0 => pitch > 0)
       drag.pitch = Math.max(-1, Math.min(1, -dy / DRAG_MAX_RADIUS));
       emitDrag();
-      return;
-    }
-
-    if (mouseFollow && e.pointerType === 'mouse') {
-      const nx = (e.clientX / window.innerWidth) * 2 - 1;
-      const ny = (e.clientY / window.innerHeight) * 2 - 1;
-      // Gentle deadzone in the center so straight gliding feels calm
-      const applyDeadzone = (v, dz = 0.08) => {
-        if (Math.abs(v) < dz) return 0;
-        return Math.sign(v) * ((Math.abs(v) - dz) / (1 - dz));
-      };
-      pointerFollow.steer = Math.max(-1, Math.min(1, applyDeadzone(nx) * 1.15));
-      pointerFollow.pitch = Math.max(-1, Math.min(1, -applyDeadzone(ny) * 1.15));
-      pointerFollow.active = true;
     }
   }
 
   function onPointerUp(e) {
+    if (e.pointerType === 'mouse') {
+      lastInputWasTouch = false;
+      lastMouseUpTime = performance.now();
+      if (!isPointerLocked) {
+        updateMouseCoords(e.clientX, e.clientY);
+      }
+      return;
+    }
+
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      lastInputWasTouch = true;
+    }
+
     if (drag.active && e.pointerId === drag.pointerId) {
       drag.active = false;
       drag.pointerId = null;
@@ -239,6 +406,10 @@ export function createControls(canvas, options = {}) {
   window.addEventListener('keydown', onKeyDown, { passive: false });
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('pointerdown', onWindowPointerDown);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('pointerlockchange', onPointerLockChange);
+  }
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('lostpointercapture', onPointerUp);
   canvas.addEventListener('contextmenu', onContextMenu);
@@ -251,20 +422,10 @@ export function createControls(canvas, options = {}) {
     let rawPitch = 0;
 
     if (enabled) {
-      const left = keys.has('KeyA') || keys.has('ArrowLeft');
-      const right = keys.has('KeyD') || keys.has('ArrowRight');
-      const up = keys.has('KeyW') || keys.has('ArrowUp');
-      const down = keys.has('KeyS') || keys.has('ArrowDown');
-
-      if (left) rawSteer -= 1;
-      if (right) rawSteer += 1;
-      if (up) rawPitch += 1;
-      if (down) rawPitch -= 1;
-
       if (drag.active) {
-        if (Math.abs(drag.steer) > Math.abs(rawSteer)) rawSteer = drag.steer;
-        if (Math.abs(drag.pitch) > Math.abs(rawPitch)) rawPitch = drag.pitch;
-      } else if (mouseFollow && pointerFollow.active && rawSteer === 0 && rawPitch === 0) {
+        rawSteer = drag.steer;
+        rawPitch = drag.pitch;
+      } else if (pointerFollow.active) {
         rawSteer = pointerFollow.steer;
         rawPitch = pointerFollow.pitch;
       }
@@ -279,7 +440,6 @@ export function createControls(canvas, options = {}) {
 
       input.boost =
         boostButtonHeld ||
-        keys.has('Space') ||
         keys.has('ShiftLeft') ||
         keys.has('ShiftRight');
 
@@ -304,35 +464,60 @@ export function createControls(canvas, options = {}) {
   }
 
   function setEnabled(val) {
-    enabled = val;
-    if (!enabled) {
+    enabled = Boolean(val);
+    if (enabled) {
+      lockAimX = 0;
+      lockAimY = 0;
+      requestPointerLock();
+
+      if (isPointerLocked) {
+        awaitMouseMove = false;
+        mousePos.nx = 0;
+        mousePos.ny = 0;
+        mousePos.hasPosition = true;
+        pointerFollow.steer = 0;
+        pointerFollow.pitch = 0;
+        pointerFollow.active = true;
+        input.steer = 0;
+        input.pitch = 0;
+      } else {
+        const launchedByMouseClick = performance.now() - lastMouseUpTime < 150;
+        if (mousePos.hasPosition && launchedByMouseClick) {
+          awaitMouseMove = true;
+          enableOriginX = mousePos.clientX;
+          enableOriginY = mousePos.clientY;
+          pointerFollow.active = false;
+        } else {
+          awaitMouseMove = false;
+          pointerFollow.active = mousePos.hasPosition;
+        }
+      }
+    } else {
       const wasDragging = drag.active;
       drag.active = false;
       drag.pointerId = null;
       drag.pointerType = '';
       drag.steer = 0;
       drag.pitch = 0;
+      pointerFollow.active = false;
+      pointerFollow.steer = 0;
+      pointerFollow.pitch = 0;
+      lockAimX = 0;
+      lockAimY = 0;
+      awaitMouseMove = false;
       boostButtonHeld = false;
       pendingRollDir = 0;
       pendingRollTimer = 0;
+      input.steer = 0;
+      input.pitch = 0;
       input.barrelRollDir = 0;
-      lastTapDir = 0;
-      lastTapTime = 0;
+      exitPointerLock();
       if (wasDragging) emitDrag();
     }
   }
 
   function setInvertPitch(val) {
     invertPitch = Boolean(val);
-  }
-
-  function setMouseFollow(val) {
-    mouseFollow = Boolean(val);
-    if (!mouseFollow) {
-      pointerFollow.active = false;
-      pointerFollow.steer = 0;
-      pointerFollow.pitch = 0;
-    }
   }
 
   function setBoostHeld(val) {
@@ -344,9 +529,14 @@ export function createControls(canvas, options = {}) {
   }
 
   function dispose() {
+    exitPointerLock();
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('pointerdown', onWindowPointerDown);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+    }
     canvas.removeEventListener('pointerdown', onPointerDown);
     canvas.removeEventListener('lostpointercapture', onPointerUp);
     canvas.removeEventListener('contextmenu', onContextMenu);
@@ -361,10 +551,12 @@ export function createControls(canvas, options = {}) {
     update,
     setEnabled,
     setInvertPitch,
-    setMouseFollow,
     setBoostHeld,
     triggerBarrelRoll,
     consumeBarrelRoll,
+    requestPointerLock,
+    exitPointerLock,
+    isPointerLocked: () => isPointerLocked,
     dispose,
   };
 }

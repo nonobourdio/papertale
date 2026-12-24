@@ -53,11 +53,9 @@ export const LEVELS = [
     name: 'First Glide',
     mechanicTag: 'STEERING & RINGS',
     subtitle: 'Steer gently through golden rings and cross the Finish Gate.',
-    tip: 'Use WASD / Arrow keys (or drag on screen) to steer smoothly into each golden ring.',
+    tip: 'Move your mouse (or drag on touch) to steer smoothly into each golden ring.',
     clearReward: 15,
     starReward: 6,
-    parTime: 19,
-    timeLimit: null,
     start: { x: 0, z: 0, yaw: 0, clearance: 22, useRiverCenter: true },
     mods: {
       energyDrainScale: 0.45,
@@ -68,12 +66,12 @@ export const LEVELS = [
       star3: { type: 'rings', target: 6, label: 'Collect all 6 golden rings' },
     },
     tutorialSteps: [
-      { id: 'steer', label: 'Steer left or right (A/D or Drag)', check: 'moved' },
+      { id: 'steer', label: 'Steer left or right (Mouse or Drag)', check: 'moved' },
       { id: 'rings', label: 'Fly through 3 golden rings', check: 'rings', target: 3 },
       { id: 'gate', label: 'Cross the Finish Gate', check: 'finish' },
     ],
     courseHints: [
-      { dist: 0, tag: 'LESSON 01 · STEER', text: 'Steer with WASD / Arrows or drag on screen. Aim for the golden rings!' },
+      { dist: 0, tag: 'LESSON 01 · STEER', text: 'Move your mouse (or drag on touch) to steer. Aim for the golden rings!' },
       { dist: 195, tag: 'FINISH AHEAD', text: 'Great gliding! Keep banking gently toward the glowing Finish Gate.' },
     ],
     rings: [
@@ -101,8 +99,6 @@ export const LEVELS = [
     tip: 'Pulling up drains the Energy bar. Dip into golden circles to refill Energy before climbing ridges.',
     clearReward: 18,
     starReward: 7,
-    parTime: 23,
-    timeLimit: null,
     start: { x: 40, z: -260, yaw: 0.08, clearance: 21 },
     mods: {
       energyDrainScale: 0.9,
@@ -113,7 +109,7 @@ export const LEVELS = [
       star3: { type: 'ringsAndEnergy', target: 7, minEnergy: 0.35, label: 'All 7 rings & finish ≥ 35% Energy' },
     },
     tutorialSteps: [
-      { id: 'climb', label: 'Pull up to climb (W / Up / Drag Up)', check: 'climbed' },
+      { id: 'climb', label: 'Pull up to climb (Mouse Up or Drag Up)', check: 'climbed' },
       { id: 'refill', label: 'Refill Energy via 4 rings', check: 'rings', target: 4 },
       { id: 'gate', label: 'Cross the Ridge Finish Gate', check: 'finish' },
     ],
@@ -147,8 +143,6 @@ export const LEVELS = [
     tip: 'Fly straight into glowing cyan-white wind columns for free altitude and Breeze recharge!',
     clearReward: 22,
     starReward: 8,
-    parTime: 25,
-    timeLimit: null,
     start: { x: -120, z: -120, yaw: -0.1, clearance: 19 },
     mods: {
       energyDrainScale: 0.95,
@@ -192,26 +186,24 @@ export const LEVELS = [
     name: 'Breeze Sprint',
     mechanicTag: 'BREEZE BOOST',
     subtitle: 'Hold Breeze Boost to rocket across Sakura Canyon gaps!',
-    tip: 'Hold Space / Shift (or BOOST on touch) to surge forward & gain lift. Rings & thermals refill Breeze!',
+    tip: 'Hold Shift (or BOOST on touch) to surge forward & gain lift. Rings & thermals refill Breeze!',
     clearReward: 26,
     starReward: 9,
-    parTime: 22,
-    timeLimit: 36,
     start: { x: 520, z: -120, yaw: 0, clearance: 23 },
     mods: {
       energyDrainScale: 0.95,
     },
     starRules: {
       star2: { type: 'rings', target: 5, label: 'Collect 5+ golden rings' },
-      star3: { type: 'parTime', target: 22, label: 'Beat Par Time (under 22s)' },
+      star3: { type: 'rings', target: 7, label: 'Collect all 7 golden rings' },
     },
     tutorialSteps: [
-      { id: 'boost', label: 'Hold Breeze Boost (Space / Shift)', check: 'boosted' },
+      { id: 'boost', label: 'Hold Breeze Boost (Shift)', check: 'boosted' },
       { id: 'rings', label: 'Chain 4 rings along the canyon', check: 'rings', target: 4 },
-      { id: 'gate', label: 'Cross Finish Gate before 36s', check: 'finish' },
+      { id: 'gate', label: 'Cross the Finish Gate', check: 'finish' },
     ],
     courseHints: [
-      { dist: 0, tag: 'LESSON 04 · BOOST', text: 'Hold Space or Shift to fire your Breeze Boost! Watch your BST gauge.' },
+      { dist: 0, tag: 'LESSON 04 · BOOST', text: 'Hold Shift to fire your Breeze Boost! Watch your BST gauge.' },
       { dist: 280, tag: 'SPRINT FINISH', text: 'Each ring refills Breeze — boost down the final blossom straightaway!' },
     ],
     rings: [
@@ -239,11 +231,9 @@ export const LEVELS = [
     name: 'Barrel Roll',
     mechanicTag: 'BARREL ROLL',
     subtitle: 'Spin through pink-rimmed rings for wider catch & style bonuses!',
-    tip: 'Press Q / E, double-tap A / D, right-click, or tap ROLL to spin laterally and magnet-snag rings!',
+    tip: 'Press Space (or tap ROLL on touch) to barrel roll toward your mouse side and magnet-snag rings!',
     clearReward: 32,
     starReward: 10,
-    parTime: 25,
-    timeLimit: null,
     start: { x: 460, z: -380, yaw: 0.12, clearance: 23 },
     mods: {
       energyDrainScale: 0.95,
@@ -253,12 +243,12 @@ export const LEVELS = [
       star3: { type: 'ringsAndRolls', target: 6, minRolls: 3, label: '6+ rings & 3+ Barrel Roll catches' },
     },
     tutorialSteps: [
-      { id: 'roll', label: 'Perform a Barrel Roll (Q / E or Roll)', check: 'rolled' },
+      { id: 'roll', label: 'Perform a Barrel Roll (Space)', check: 'rolled' },
       { id: 'rollCatch', label: 'Catch 1 ring mid-Barrel Roll', check: 'rollCatches', target: 1 },
       { id: 'gate', label: 'Cross the Finish Gate', check: 'finish' },
     ],
     courseHints: [
-      { dist: 0, tag: 'LESSON 05 · BARREL ROLL', text: 'Press Q / E (or double-tap A/D) to Barrel Roll! It widens ring catch & adds +1 coin!' },
+      { dist: 0, tag: 'LESSON 05 · BARREL ROLL', text: 'Press Space to Barrel Roll toward your mouse side! It widens ring catch & adds +1 coin!' },
       { dist: 240, tag: 'PINK ROLL RINGS', text: 'Pink-halos mark stylish Barrel Roll targets — trigger Roll right before entering!' },
     ],
     rings: [
@@ -293,13 +283,11 @@ export const LEVELS = [
     tip: 'Let your paper plane hold its bank through turns instead of over-correcting.',
     clearReward: 34,
     starReward: 10,
-    parTime: 26,
-    timeLimit: null,
     start: { x: 0, z: -480, yaw: 0, clearance: 22, useRiverCenter: true },
     mods: {},
     starRules: {
       star2: { type: 'rings', target: 7, label: 'Collect 7+ golden rings' },
-      star3: { type: 'ringsAndPar', target: 9, parTime: 26, label: '9+ rings in under 26s' },
+      star3: { type: 'rings', target: 10, label: 'Collect all 10 golden rings' },
     },
     rings: [
       { dist: 62, offset: 10, alt: 18 },
@@ -333,8 +321,6 @@ export const LEVELS = [
     tip: 'Stay centered inside each thermal for a beat to launch cleanly onto the next tier.',
     clearReward: 38,
     starReward: 12,
-    parTime: 29,
-    timeLimit: null,
     start: { x: 640, z: -220, yaw: -0.15, clearance: 19 },
     mods: {},
     starRules: {
@@ -368,18 +354,16 @@ export const LEVELS = [
     isIntro: false,
     biome: 'mint',
     name: 'Lagoon Skimmer',
-    mechanicTag: 'TIMED SPRINT',
-    subtitle: 'Skim sparkling turquoise lagoons on a breezy island speed run!',
+    mechanicTag: 'LAGOON SPRINT',
+    subtitle: 'Skim sparkling turquoise lagoons on a breezy island glide!',
     tip: 'Flying low over water supercharges your Breeze tank — hold Boost on straightaways!',
     clearReward: 44,
     starReward: 14,
-    parTime: 24,
-    timeLimit: 36,
     start: { x: -520, z: -120, yaw: 0.05, clearance: 19 },
     mods: {},
     starRules: {
       star2: { type: 'rings', target: 7, label: 'Collect 7+ lagoon rings' },
-      star3: { type: 'parTime', target: 24, label: 'Beat Par Time (under 24s)' },
+      star3: { type: 'rings', target: 10, label: 'Collect all 10 lagoon rings' },
     },
     rings: [
       { dist: 68, offset: 0, alt: 14 },
@@ -409,11 +393,9 @@ export const LEVELS = [
     name: 'Twin Vortex',
     mechanicTag: 'BARREL ROLLS',
     subtitle: 'Zig-zag across coastal islets with back-to-back Barrel Roll jukes.',
-    tip: 'Mid-roll ring catches refund roll cooldown instantly — chain Q & E across the staggered rings!',
+    tip: 'Mid-roll ring catches refund roll cooldown instantly — aim your mouse and press Space across the staggered rings!',
     clearReward: 48,
     starReward: 15,
-    parTime: 27,
-    timeLimit: null,
     start: { x: -640, z: -420, yaw: -0.08, clearance: 21 },
     mods: {},
     starRules: {
@@ -452,13 +434,11 @@ export const LEVELS = [
     tip: 'Diving builds huge speed while barely spending Energy — carry that momentum through low canyon rings!',
     clearReward: 52,
     starReward: 16,
-    parTime: 26,
-    timeLimit: null,
     start: { x: 420, z: -720, yaw: 0.14, clearance: 38 },
     mods: {},
     starRules: {
       star2: { type: 'rings', target: 8, label: 'Collect 8+ canyon rings' },
-      star3: { type: 'ringsAndPar', target: 10, parTime: 26, label: '10+ rings in under 26s' },
+      star3: { type: 'rings', target: 11, label: 'Collect all 11 canyon rings' },
     },
     rings: [
       { dist: 66, offset: 0, alt: 32 },
@@ -493,16 +473,14 @@ export const LEVELS = [
     name: 'Starlight Express',
     mechanicTag: 'NIGHT SPRINT',
     subtitle: 'Blaze across neon crystal ridges under twilight disco stars!',
-    tip: 'Starlight rings grant massive coins! Chain boosts between ridges to smash the 27s Par Time.',
+    tip: 'Starlight rings grant massive coins! Chain boosts between ridges to sweep every ring.',
     clearReward: 60,
     starReward: 18,
-    parTime: 27,
-    timeLimit: 40,
     start: { x: 0, z: -640, yaw: 0, clearance: 25 },
     mods: {},
     starRules: {
       star2: { type: 'rings', target: 8, label: 'Collect 8+ cosmic rings' },
-      star3: { type: 'ringsAndPar', target: 9, parTime: 27, label: '9+ rings in under 27s' },
+      star3: { type: 'rings', target: 11, label: 'Collect all 11 cosmic rings' },
     },
     rings: [
       { dist: 72, offset: 0, alt: 21 },
@@ -537,8 +515,6 @@ export const LEVELS = [
     tip: 'Avoid climbing needlessly. Glide flat or dive softly between golden rings to preserve Energy.',
     clearReward: 64,
     starReward: 18,
-    parTime: 30,
-    timeLimit: null,
     start: { x: -240, z: -560, yaw: 0.12, clearance: 26 },
     mods: {
       energyDrainScale: 1.24,
@@ -577,8 +553,6 @@ export const LEVELS = [
     tip: 'Time your Barrel Roll just before pink rings to snap across wide island gaps!',
     clearReward: 70,
     starReward: 20,
-    parTime: 31,
-    timeLimit: null,
     start: { x: -460, z: -860, yaw: -0.14, clearance: 23 },
     mods: {},
     starRules: {
@@ -619,13 +593,11 @@ export const LEVELS = [
     tip: 'Combine every thermal with a quick Boost exit so you keep speed through the high rings.',
     clearReward: 78,
     starReward: 22,
-    parTime: 34,
-    timeLimit: null,
     start: { x: 180, z: -980, yaw: -0.1, clearance: 22 },
     mods: {},
     starRules: {
       star2: { type: 'rings', target: 9, label: 'Collect 9+ starlight rings' },
-      star3: { type: 'ringsAndPar', target: 11, parTime: 34, label: '11+ rings in under 34s' },
+      star3: { type: 'rings', target: 12, label: 'Collect all 12 starlight rings' },
     },
     rings: [
       { dist: 70, offset: 0, alt: 18 },
@@ -659,18 +631,16 @@ export const LEVELS = [
     name: 'Grand Paper Finale',
     mechanicTag: 'MASTER TRIAL',
     subtitle: 'Every skill tested at once — dive, thermal, boost, roll & fly to glory!',
-    tip: 'Upgrade in the Paper Hangar or equip a fast plane to demolish the 35s Ace Par Time!',
+    tip: 'Upgrade in the Paper Hangar or equip a fast plane to master the final gauntlet!',
     clearReward: 100,
     starReward: 25,
-    parTime: 35,
-    timeLimit: 50,
     start: { x: -160, z: -1240, yaw: 0.08, clearance: 34 },
     mods: {
       energyDrainScale: 1.08,
     },
     starRules: {
       star2: { type: 'rings', target: 10, label: 'Collect 10+ rings' },
-      star3: { type: 'master', target: 12, minRolls: 3, parTime: 35, label: '12+ rings, 3+ Rolls & under 35s' },
+      star3: { type: 'ringsAndRolls', target: 12, minRolls: 4, label: '12+ rings & 4+ Barrel Roll catches' },
     },
     rings: [
       { dist: 68, offset: 0, alt: 28 },
@@ -880,22 +850,12 @@ function checkStarRule(rule, stats) {
   switch (rule.type) {
     case 'rings':
       return stats.rings >= rule.target;
-    case 'parTime':
-      return stats.time <= rule.target;
     case 'rollCatches':
       return stats.rollCatches >= rule.target;
     case 'ringsAndEnergy':
       return stats.rings >= rule.target && stats.finishEnergy >= (rule.minEnergy || 0.3);
     case 'ringsAndRolls':
       return stats.rings >= rule.target && stats.rollCatches >= (rule.minRolls || 1);
-    case 'ringsAndPar':
-      return stats.rings >= rule.target && stats.time <= rule.parTime;
-    case 'master':
-      return (
-        stats.rings >= rule.target &&
-        stats.rollCatches >= (rule.minRolls || 1) &&
-        stats.time <= rule.parTime
-      );
     default:
       return false;
   }

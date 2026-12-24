@@ -125,7 +125,7 @@ export const PLANES = {
 
 /**
  * Persistent stat upgrades available in the shop.
- * Upgrading makes clearing harder levels & earning 3-star Par Times much smoother.
+ * Upgrading makes clearing harder levels & earning 3 stars much smoother.
  */
 export const UPGRADE_ORDER = ['glide', 'speed', 'breeze', 'magnet'];
 
@@ -141,7 +141,7 @@ export const UPGRADES = {
   speed: {
     id: 'speed',
     name: 'Paper Fold',
-    shortDesc: 'Higher launch altitude & faster cruise speed to smash Par Times.',
+    shortDesc: 'Higher launch altitude & faster cruise speed through every course.',
     maxLevel: 5,
     costs: [8, 18, 36, 68, 120],
     formatBonus: (lvl) => (lvl === 0 ? 'Base speed' : `+${(lvl * 2.2).toFixed(1)} spd · +${lvl * 3}m launch`),
@@ -200,7 +200,6 @@ export function getLevelRecord(progress, levelId) {
     rec || {
       completed: false,
       stars: 0,
-      bestTime: null,
       bestRings: 0,
       bestRollCatches: 0,
       attempts: 0,
@@ -296,14 +295,9 @@ export function loadProgress() {
         if (!rawRec || typeof rawRec !== 'object') continue;
         const completed = Boolean(rawRec.completed);
         const stars = completed ? Math.max(1, Math.min(3, Math.floor(Number(rawRec.stars) || 1))) : 0;
-        const bestTime =
-          typeof rawRec.bestTime === 'number' && Number.isFinite(rawRec.bestTime) && rawRec.bestTime > 0
-            ? rawRec.bestTime
-            : null;
         levelStats[lvl.id] = {
           completed,
           stars,
-          bestTime,
           bestRings: Math.max(0, Math.floor(Number(rawRec.bestRings) || 0)),
           bestRollCatches: Math.max(0, Math.floor(Number(rawRec.bestRollCatches) || 0)),
           attempts: Math.max(0, Math.floor(Number(rawRec.attempts) || 0)),
@@ -368,11 +362,9 @@ export function recordLevelCompletion(progress, level, stats, starResult) {
   const starBonus = starsGained * level.starReward;
   const totalBonusCoins = firstClearBonus + starBonus;
 
-  const isBestTime = prev.bestTime === null || stats.time < prev.bestTime;
   progress.levelStats[level.id] = {
     completed: true,
     stars: newStars,
-    bestTime: isBestTime ? stats.time : prev.bestTime,
     bestRings: Math.max(prev.bestRings || 0, stats.rings),
     bestRollCatches: Math.max(prev.bestRollCatches || 0, stats.rollCatches),
     attempts: (prev.attempts || 0) + 1,
@@ -391,7 +383,6 @@ export function recordLevelCompletion(progress, level, stats, starResult) {
 
   return {
     isFirstClear,
-    isBestTime,
     prevStars,
     earnedStars: starResult.stars,
     bestStars: newStars,

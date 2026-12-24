@@ -38,11 +38,11 @@ import {
 } from './progression.js';
 import { createSharedCelUniforms, syncSharedCelUniforms } from './shaders/celMaterial.js';
 import { createPostProcessor } from './postprocess.js';
-import { createSkySystem } from './sky.js';
+import { createSkySystem, sampleCloudAltitude } from './sky.js';
 import { createWorld } from './world.js';
 import { createPaperPlane } from './plane.js';
 import { createCollectiblesSystem } from './collectibles.js';
-import { createAudioEngine } from './audio.js';
+import { STEM_DEFS, createAudioEngine } from './audio.js';
 import { createControls } from './controls.js';
 import { WATER_LEVEL, getTerrainHeight } from './terrainMath.js';
 
@@ -74,8 +74,17 @@ const _wingLeft = new THREE.Vector3();
 const _wingRight = new THREE.Vector3();
 const _wpTarget = new THREE.Vector3();
 const _wpCamSpace = new THREE.Vector3();
-const _wpNdc = new THREE.Vector3();
 const _biomeWeights = { cobalt: 1, sakura: 0, mint: 0, starlight: 0, dominant: 'cobalt' };
+const _cloudState = { cloudFactor: 0, inCloudBand: 0 };
+const _musicMeta = {
+  cloudFactor: 0,
+  inCloudBand: 0,
+  ringStreak: 0,
+  biomeId: 'cobalt',
+  isLevelMode: false,
+  levelProgressRatio: 0,
+  thermalTelemetry: null,
+};
 
 /**
  * Main Papertale Three.js engine orchestrator:
@@ -88,10 +97,11 @@ const _biomeWeights = { cobalt: 1, sakura: 0, mint: 0, starlight: 0, dominant: '
 export function createGame(canvas, uiCallbacks = {}) {
   const prefs = {
     invertPitch: false,
-    mouseFollow: false,
     quality: 'crisp',
     comicShaders: true,
     halftone: true,
+    musicVolume: 0.88,
+    adaptiveMusic: true,
     ...loadPrefs(),
   };
 
@@ -151,10 +161,19 @@ export function createGame(canvas, uiCallbacks = {}) {
   const collectibles = createCollectiblesSystem(scene, sharedUniforms);
   const levelVisuals = createLevelCourseVisuals(scene, sharedUniforms);
   const audio = createAudioEngine();
+  audio.setMusicVolume(prefs.musicVolume);
+  audio.setAdaptiveMusic(prefs.adaptiveMusic);
+  let lastPointerLockPauseAt = -Infinity;
+
   const controls = createControls(canvas, {
     invertPitch: prefs.invertPitch,
-    mouseFollow: prefs.mouseFollow,
     onDragChange: uiCallbacks.onDragUpdate,
+    onPointerLockExit: () => {
+      if (mode === 'playing') {
+        lastPointerLockPauseAt = performance.now();
+        pauseGame();
+      }
+    },
   });
 
   // 5. Runtime State
@@ -171,18 +190,15 @@ export function createGame(canvas, uiCallbacks = {}) {
   let runUnlockedBiomes = [];
   let runCrashSurface = 'ground';
   let runCrashOutOfEnergy = false;
-  let runFailReason = 'crash'; // 'crash' | 'timeout'
   let adDoubled = false;
   let runBestNotified = false;
   let initialBestBeforeRun = progress.bestMeters;
 
   // Per-level runtime state
-  let levelTime = 0;
   let levelCourseDist = 0;
   let levelProgressRatio = 0;
   let levelDistToGate = 0;
   let levelHintIdx = -1;
-  let lastCountdownSec = -1;
   let offCourseWarnAt = -999;
   let levelUsedSteer = false;
   let levelUsedClimb = false;
@@ -212,6 +228,9 @@ export function createGame(canvas, uiCallbacks = {}) {
   let rafId = null;
   let lastTimestamp = 0;
   let hudThrottle = 0;
+  let musicUiThrottle = 0;
+  let aboveCloudsToastAt = -999;
+  let wasAboveClouds = false;
   let cameraInitialized = false;
   let camRoll = 0;
   let pausedNeedsRender = false;
@@ -328,44 +347,56 @@ export function createGame(canvas, uiCallbacks = {}) {
     const target = nextRing || fg;
     const kind = nextRing ? (nextRing.style === 'roll' ? 'roll' : 'ring') : 'gate';
 
-    _wpTarget.set(target.x, target.y, target.z);
-    const dist = plane.state.position.distanceTo(_wpTarget);
+    const dist = Math.hypot(
+      plane.state.position.x - target.x,
+      plane.state.position.y - target.y,
+      plane.state.position.z - target.z
+    );
 
-    // Transform into camera space to detect targets behind camera reliably
+    // Anchor cleanly above the ring rim / finish gate in 3D space so screen-edge transitions never jump
+    const anchorOffsetY = kind === 'gate' ? 12.2 : 5.2;
+    _wpTarget.set(target.x, target.y + anchorOffsetY, target.z);
+
+    // Transform into camera space (+X right, +Y up, -Z forward)
     _wpCamSpace.copy(_wpTarget).applyMatrix4(camera.matrixWorldInverse);
-    const behind = _wpCamSpace.z > -0.5;
+    const m00 = camera.projectionMatrix.elements[0];
+    const m11 = camera.projectionMatrix.elements[5];
+    let dirX = _wpCamSpace.x * m00;
+    let dirY = -_wpCamSpace.y * m11;
 
-    _wpNdc.copy(_wpTarget).project(camera);
-    let sx = _wpNdc.x * 0.5 + 0.5;
-    let sy = -_wpNdc.y * 0.5 + 0.5;
-
-    if (behind) {
-      sx = 1.0 - sx;
-      sy = sy < 0.5 ? 0.92 : 0.92;
-      // Push to nearest horizontal edge based on camera-space X
-      sx = _wpCamSpace.x >= 0 ? 0.94 : 0.06;
+    const inFront = _wpCamSpace.z < -0.5;
+    let sx = 0.5;
+    let sy = 0.5;
+    if (inFront) {
+      const invDepth = 0.5 / -_wpCamSpace.z;
+      sx = 0.5 + dirX * invDepth;
+      sy = 0.5 + dirY * invDepth;
     }
 
     const marginX = 0.08;
     const marginTop = 0.14;
     const marginBottom = 0.82;
     const offscreen =
-      behind || sx < marginX || sx > 1 - marginX || sy < marginTop || sy > marginBottom;
+      !inFront || sx < marginX || sx > 1 - marginX || sy < marginTop || sy > marginBottom;
 
     let clampedX = sx;
     let clampedY = sy;
+    let angle = Math.PI * 0.5;
     if (offscreen) {
-      const dx = sx - 0.5;
-      const dy = sy - 0.5;
+      if (Math.hypot(dirX, dirY) < 1e-4) {
+        dirX = 0;
+        dirY = 1;
+      }
       const maxDx = 0.5 - marginX;
-      const maxDy = dy < 0 ? 0.5 - marginTop : marginBottom - 0.5;
+      const maxDy = dirY < 0 ? 0.5 - marginTop : marginBottom - 0.5;
       const scale = Math.max(
-        Math.abs(dx) / Math.max(0.01, maxDx),
-        Math.abs(dy) / Math.max(0.01, maxDy),
-        1.0
+        Math.abs(dirX) / Math.max(0.0001, maxDx),
+        Math.abs(dirY) / Math.max(0.0001, maxDy),
+        1e-6
       );
-      clampedX = THREE.MathUtils.clamp(0.5 + dx / scale, marginX, 1 - marginX);
-      clampedY = THREE.MathUtils.clamp(0.5 + dy / scale, marginTop, marginBottom);
+      clampedX = THREE.MathUtils.clamp(0.5 + dirX / scale, marginX, 1 - marginX);
+      clampedY = THREE.MathUtils.clamp(0.5 + dirY / scale, marginTop, marginBottom);
+      angle = Math.atan2(dirY, dirX);
     }
 
     waypointHud.visible = true;
@@ -374,7 +405,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     waypointHud.screenX = clampedX;
     waypointHud.screenY = clampedY;
     waypointHud.offscreen = offscreen;
-    waypointHud.angle = Math.atan2(sy - 0.5, sx - 0.5);
+    waypointHud.angle = angle;
   }
 
   function getRunSummary() {
@@ -385,8 +416,6 @@ export function createGame(canvas, uiCallbacks = {}) {
       level: levelMode ? activeLevel : null,
       levelProgressPct: levelMode ? Math.round(levelProgressRatio * 100) : 0,
       levelTotalRings: levelMode && activeCourse ? activeCourse.rings.length : 0,
-      levelTime,
-      failReason: runFailReason,
       runCoins,
       runRingCoins,
       runRings,
@@ -494,7 +523,6 @@ export function createGame(canvas, uiCallbacks = {}) {
       rings: runRings,
       totalRings: activeCourse.rings.length,
       rollCatches: runRollCatches,
-      time: levelTime,
       finishEnergy: plane.state.energy,
     };
 
@@ -514,7 +542,6 @@ export function createGame(canvas, uiCallbacks = {}) {
       level: activeLevel,
       biome: BIOMES[activeLevel.biome],
       nextLevel,
-      time: levelTime,
       rings: runRings,
       totalRings: activeCourse.rings.length,
       rollCatches: runRollCatches,
@@ -528,7 +555,6 @@ export function createGame(canvas, uiCallbacks = {}) {
       totalRunCoins: runCoins,
       totalCoins: progress.coins,
       isFirstClear: rewards.isFirstClear,
-      isBestTime: rewards.isBestTime,
       starsGained: rewards.starsGained,
       unlockedNextLevel: rewards.unlockedNextLevel,
       unlockedBiomes: rewards.unlockedBiomes,
@@ -542,21 +568,16 @@ export function createGame(canvas, uiCallbacks = {}) {
     if (uiCallbacks.onLevelComplete) uiCallbacks.onLevelComplete(lastVictorySummary);
   }
 
-  function handlePlayerFail(reason = 'crash') {
+  function handlePlayerFail() {
     if (mode !== 'playing') return;
     mode = 'dead';
-    runFailReason = reason;
-    runCrashSurface = reason === 'timeout' ? 'time' : (plane.state.crashSurface || 'ground');
-    runCrashOutOfEnergy = reason === 'crash' && Boolean(plane.state.isEnergyDepleted);
+    runCrashSurface = plane.state.crashSurface || 'ground';
+    runCrashOutOfEnergy = Boolean(plane.state.isEnergyDepleted);
     controls.setEnabled(false);
 
     const p = plane.state.position;
-    if (reason === 'crash') {
-      collectibles.spawnCrashBurst(p.x, p.y, p.z, runCrashSurface === 'water');
-      audio.playCrash(runCrashSurface === 'water');
-    } else {
-      audio.playEnergyDepleted();
-    }
+    collectibles.spawnCrashBurst(p.x, p.y, p.z, runCrashSurface === 'water');
+    audio.playCrash(runCrashSurface === 'water');
     chromaticPulse = 1.0;
 
     progress.totalRuns += 1;
@@ -602,9 +623,6 @@ export function createGame(canvas, uiCallbacks = {}) {
       playMode: progress.playMode,
       isLevelMode: levelMode,
       level: levelMode ? activeLevel : null,
-      levelTime,
-      levelTimeLimit: levelMode && activeLevel ? activeLevel.timeLimit : null,
-      levelParTime: levelMode && activeLevel ? activeLevel.parTime : null,
       levelTotalRings: levelMode && activeCourse ? activeCourse.rings.length : 0,
       levelProgressRatio,
       levelDistToGate: Math.max(0, Math.round(levelDistToGate)),
@@ -792,11 +810,28 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     if (mode === 'paused') {
       if (pausedNeedsRender) renderPausedFrame();
+      // Keep multi-track music & Flight Deck Mixer responsive while paused (zero WebGL cost)
+      _musicMeta.cloudFactor = _cloudState.cloudFactor;
+      _musicMeta.inCloudBand = _cloudState.inCloudBand;
+      _musicMeta.ringStreak = runStreak;
+      _musicMeta.biomeId = activeBiomeId;
+      _musicMeta.isLevelMode = isLevelMode();
+      _musicMeta.levelProgressRatio = levelProgressRatio;
+      _musicMeta.thermalTelemetry = null;
+      audio.update(dt, plane.state, mode, 0, _musicMeta);
+      musicUiThrottle += dt;
+      if (musicUiThrottle >= 0.065) {
+        musicUiThrottle = 0;
+        if (uiCallbacks.onMusicUpdate) {
+          uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
+        }
+      }
       return;
     }
 
     elapsedTime += dt;
     hudThrottle += dt;
+    musicUiThrottle += dt;
     chromaticPulse = Math.max(0, chromaticPulse - dt * 1.8);
 
     const input = controls.update(dt);
@@ -874,10 +909,8 @@ export function createGame(canvas, uiCallbacks = {}) {
 
       runMeters = Math.floor(plane.state.distanceFlown);
 
-      // Level-Mode Course Logic (Timer, Progress, Tutorials, Hints, Finish Gate)
+      // Level-Mode Course Logic (Progress, Tutorials, Hints, Finish Gate)
       if (isLevelMode() && activeCourse && activeLevel) {
-        levelTime += dt;
-
         if (Math.abs(input.steer) > 0.14) levelUsedSteer = true;
         if (input.pitch > 0.14 || plane.state.isClimbingWithEnergy) levelUsedClimb = true;
         if (thermalStrength > 0.14) levelUsedThermal = true;
@@ -919,20 +952,6 @@ export function createGame(canvas, uiCallbacks = {}) {
           if (uiCallbacks.onOffCourseWarning) uiCallbacks.onOffCourseWarning();
         }
 
-        // Timed Level countdown & timeout fail check
-        if (activeLevel.timeLimit) {
-          const remaining = activeLevel.timeLimit - levelTime;
-          if (remaining <= 0) {
-            handlePlayerFail('timeout');
-          } else if (remaining <= 5.5) {
-            const ceilSec = Math.ceil(remaining);
-            if (ceilSec !== lastCountdownSec && ceilSec >= 1 && ceilSec <= 5) {
-              lastCountdownSec = ceilSec;
-              audio.playCountdownTick(ceilSec <= 2);
-            }
-          }
-        }
-
         nextCourseRing = getForwardTargetRing();
       } else {
         // Endless Mode live biome milestone unlocks & best distance tracking
@@ -961,7 +980,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       }
 
       if (plane.state.crashed && mode === 'playing') {
-        handlePlayerFail('crash');
+        handlePlayerFail();
       }
     }
 
@@ -986,13 +1005,36 @@ export function createGame(canvas, uiCallbacks = {}) {
     syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
     scene.background.copy(atmosphere.fogColor);
 
-    // 4. Update Sky, World, Camera, Waypoint Projection & Procedural Audio
+    // 4. Update Sky, World, Camera, Waypoint Projection & Multi-Track Procedural Audio
     sky.update(dt, plane.state.position, atmosphere);
     world.update(elapsedTime, plane.state.position, atmosphere);
     updateCamera(dt);
     camera.updateMatrixWorld();
     updateWaypointHud(nextCourseRing);
-    audio.update(dt, plane.state, mode, thermalStrength);
+
+    sampleCloudAltitude(plane.state.position.y, _cloudState);
+    _musicMeta.cloudFactor = _cloudState.cloudFactor;
+    _musicMeta.inCloudBand = _cloudState.inCloudBand;
+    _musicMeta.ringStreak = runStreak;
+    _musicMeta.biomeId = _biomeWeights.dominant || activeBiomeId;
+    _musicMeta.isLevelMode = isLevelMode();
+    _musicMeta.levelProgressRatio = levelProgressRatio;
+    _musicMeta.thermalTelemetry = collectibles.getThermalTelemetry();
+    audio.update(dt, plane.state, mode, thermalStrength, _musicMeta);
+
+    const nowAboveClouds = mode === 'playing' && _cloudState.cloudFactor > 0.7;
+    if (nowAboveClouds && !wasAboveClouds && elapsedTime - aboveCloudsToastAt > 18.0) {
+      aboveCloudsToastAt = elapsedTime;
+      if (uiCallbacks.onAboveClouds) uiCallbacks.onAboveClouds();
+    }
+    wasAboveClouds = nowAboveClouds;
+
+    if (musicUiThrottle >= 0.065) {
+      musicUiThrottle = 0;
+      if (uiCallbacks.onMusicUpdate) {
+        uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
+      }
+    }
 
     // 5. Reactive Comic Post-Process Effects
     const speedNorm = THREE.MathUtils.clamp((plane.state.speed - 32) / 20, 0, 1);
@@ -1028,6 +1070,10 @@ export function createGame(canvas, uiCallbacks = {}) {
       outlineStrength: 0.92,
       halftoneOverlay: prefs.halftone ? 0.85 : 0.0,
     });
+
+    if (uiCallbacks.onWaypointUpdate) {
+      uiCallbacks.onWaypointUpdate(waypointHud);
+    }
 
     emitHud(false);
   }
@@ -1095,17 +1141,14 @@ export function createGame(canvas, uiCallbacks = {}) {
     runUnlockedBiomes = [];
     runCrashSurface = 'ground';
     runCrashOutOfEnergy = false;
-    runFailReason = 'crash';
     adDoubled = false;
     runBestNotified = false;
     initialBestBeforeRun = progress.bestMeters;
 
-    levelTime = 0;
     levelCourseDist = 0;
     levelProgressRatio = 0;
     levelDistToGate = 0;
     levelHintIdx = -1;
-    lastCountdownSec = -1;
     offCourseWarnAt = -999;
     levelUsedSteer = false;
     levelUsedClimb = false;
@@ -1119,6 +1162,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     rollSparkleTimer = 0;
     lastBoostState = false;
     wasEnergyDepleted = false;
+    wasAboveClouds = false;
   }
 
   function startLevel(levelId = progress.selectedLevelId, { muted } = {}) {
@@ -1220,6 +1264,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   function resumeGame() {
     if (mode !== 'paused') return;
     audio.init();
+    audio.setAuditionOpenFilter(false);
     audio.playUiPop();
     mode = 'playing';
     controls.setEnabled(true);
@@ -1415,12 +1460,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     savePrefs(prefs);
   }
 
-  function setMouseFollow(val) {
-    prefs.mouseFollow = Boolean(val);
-    controls.setMouseFollow(prefs.mouseFollow);
-    savePrefs(prefs);
-  }
-
   function setQuality(q) {
     prefs.quality = q === 'cozy' ? 'cozy' : 'crisp';
     applyQuality();
@@ -1440,6 +1479,59 @@ export function createGame(canvas, uiCallbacks = {}) {
     sharedUniforms.uHalftoneGlobal.value = prefs.halftone ? 1.0 : 0.0;
     pausedNeedsRender = true;
     savePrefs(prefs);
+  }
+
+  function ensureAudioStarted() {
+    if (!audio.isMuted()) {
+      audio.init();
+    }
+  }
+
+  function setMusicVolume(v) {
+    const clamped = Math.max(0, Math.min(1, Number(v) || 0));
+    prefs.musicVolume = clamped;
+    audio.init();
+    audio.setMusicVolume(clamped);
+    savePrefs(prefs);
+  }
+
+  function setAdaptiveMusic(val) {
+    prefs.adaptiveMusic = Boolean(val);
+    audio.init();
+    audio.setAdaptiveMusic(prefs.adaptiveMusic);
+    savePrefs(prefs);
+  }
+
+  function setAuditionPreset(preset) {
+    audio.init();
+    audio.setAuditionPreset(preset);
+    if (uiCallbacks.onMusicUpdate) uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
+  }
+
+  function setAuditionOpenFilter(open) {
+    audio.setAuditionOpenFilter(open);
+  }
+
+  function toggleStemMute(id) {
+    audio.init();
+    const res = audio.toggleStemMute(id);
+    if (uiCallbacks.onMusicUpdate) uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
+    return res;
+  }
+
+  function toggleStemSolo(id) {
+    audio.init();
+    const res = audio.toggleStemSolo(id);
+    if (uiCallbacks.onMusicUpdate) uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
+    return res;
+  }
+
+  function resetMixerOverrides() {
+    audio.init();
+    prefs.adaptiveMusic = true;
+    audio.resetMixerOverrides();
+    savePrefs(prefs);
+    if (uiCallbacks.onMusicUpdate) uiCallbacks.onMusicUpdate(audio.getMusicSnapshot());
   }
 
   function onResize() {
@@ -1498,8 +1590,17 @@ export function createGame(canvas, uiCallbacks = {}) {
     buyOrEquipPlane,
     claimAdDoubleCoins,
     toggleMute,
+    ensureAudioStarted,
+    setMusicVolume,
+    setAdaptiveMusic,
+    setAuditionPreset,
+    setAuditionOpenFilter,
+    toggleStemMute,
+    toggleStemSolo,
+    resetMixerOverrides,
+    getMusicSnapshot: () => audio.getMusicSnapshot(),
+    getStemDefs: () => STEM_DEFS,
     setInvertPitch,
-    setMouseFollow,
     setQuality,
     setComicShaders,
     setHalftone,
@@ -1515,6 +1616,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     getRunSummary,
     getVictorySummary,
     getMode: () => mode,
+    wasPausedByPointerLockRecently: () => performance.now() - lastPointerLockPauseAt < 250,
     getBiome: () => BIOMES[activeBiomeId],
     getActiveLevel: () => activeLevel,
     getChapterList: () => CHAPTERS,

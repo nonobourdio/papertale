@@ -162,9 +162,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   group.add(outerRingsMesh);
   group.add(innerHalosMesh);
 
-  // 2. Comic Spiraling Thermal Updrafts
-  const thermalGeo = new THREE.CylinderGeometry(7.6, 5.2, 62, 16, 1, true);
-  thermalGeo.translate(0, 31, 0);
+  // 2. Comic Spiraling Thermal Updrafts (tall enough to lift right up above the clouds!)
+  const thermalGeo = new THREE.CylinderGeometry(7.6, 5.2, 74, 16, 1, true);
+  thermalGeo.translate(0, 37, 0);
   const thermalUniforms = {
     uTime: sharedUniforms.uTime,
     uColorA: { value: new THREE.Color('#fffdf6') },
@@ -407,6 +407,15 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   const activeThermals = [];
   const collectedIds = new Set();
 
+  // Reusable zero-allocation 3D thermal audio telemetry
+  const thermalTelemetry = {
+    strength: 0,
+    proximity: 0,
+    pan: 0,
+    heightRatio: 0,
+    coreRatio: 0,
+  };
+
   let courseMode = false;
   let currentCenterCX = Infinity;
   let currentCenterCZ = Infinity;
@@ -578,7 +587,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
             y: groundY - 2,
             z: wz,
             radius: 13.5,
-            topY: groundY + 68,
+            topY: Math.max(groundY + 76, 98),
           });
         }
       }
@@ -609,17 +618,55 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       }
     }
 
-    // Check thermals
+    // Check thermals (strength + spatialized 3D proximity, stereo bearing, core & climb height)
     let thermalStrength = 0;
+    let bestProximity = 0;
+    let bestPan = 0;
+    let bestHeightRatio = 0;
+    let bestCoreRatio = 0;
+    const rightX = Math.cos(planeState.yaw || 0);
+    const rightZ = -Math.sin(planeState.yaw || 0);
+
     for (let i = 0; i < activeThermals.length; i++) {
       const th = activeThermals[i];
       const dx = px - th.x;
       const dz = pz - th.z;
       const distSq = dx * dx + dz * dz;
-      if (distSq < th.radius * th.radius && py > th.y && py < th.topY) {
-        const radial = 1.0 - Math.sqrt(distSq) / th.radius;
+      const maxListenDist = th.radius + 48.0;
+      if (distSq > maxListenDist * maxListenDist) continue;
+
+      const colHeight = Math.max(1, th.topY - th.y);
+      const heightRatio = THREE.MathUtils.clamp((py - th.y) / colHeight, 0, 1);
+
+      // Vertical proximity window (hear nearby columns slightly below/above too)
+      const vMargin =
+        py < th.y
+          ? THREE.MathUtils.clamp(1.0 - (th.y - py) / 18.0, 0, 1)
+          : py > th.topY
+          ? THREE.MathUtils.clamp(1.0 - (py - th.topY) / 16.0, 0, 1)
+          : 1.0;
+
+      if (vMargin <= 0) continue;
+
+      const dist = Math.sqrt(distSq);
+      const edgeDist = Math.max(0, dist - th.radius);
+      const rawProx = THREE.MathUtils.clamp(1.0 - edgeDist / 48.0, 0, 1);
+      const prox = rawProx * rawProx * vMargin;
+
+      // Stereo bearing relative to plane's right wing (+1 = thermal to right, -1 = to left)
+      const pan = dist > 0.001 ? THREE.MathUtils.clamp((-dx * rightX - dz * rightZ) / dist, -1, 1) : 0;
+
+      if (dist < th.radius && py > th.y && py < th.topY) {
+        const radial = 1.0 - dist / th.radius;
         const heightFade = THREE.MathUtils.clamp((th.topY - py) / 14, 0, 1);
-        thermalStrength = Math.max(thermalStrength, (0.45 + radial * 0.55) * heightFade);
+        const s = (0.45 + radial * 0.55) * heightFade;
+        if (s > thermalStrength) {
+          thermalStrength = s;
+          bestProximity = 1.0;
+          bestPan = pan;
+          bestHeightRatio = heightRatio;
+          bestCoreRatio = radial;
+        }
 
         if (Math.random() < dt * 16) {
           spawnParticle(
@@ -634,8 +681,19 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
             Math.random() > 0.45 ? CONFETTI_COLORS[1] : CONFETTI_COLORS[0]
           );
         }
+      } else if (thermalStrength === 0 && prox > bestProximity) {
+        bestProximity = prox;
+        bestPan = pan;
+        bestHeightRatio = heightRatio;
+        bestCoreRatio = 0;
       }
     }
+
+    thermalTelemetry.strength = thermalStrength;
+    thermalTelemetry.proximity = bestProximity;
+    thermalTelemetry.pan = bestPan;
+    thermalTelemetry.heightRatio = bestHeightRatio;
+    thermalTelemetry.coreRatio = bestCoreRatio;
 
     // Animate & check golden coin wind rings (respects Ring Magnet upgrade radius!)
     const catchSq = ringCatchRadius * ringCatchRadius;
@@ -781,6 +839,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
 
   return {
     update,
+    getThermalTelemetry: () => thermalTelemetry,
     resetCollected,
     setRunStarterRings,
     setCourseData,

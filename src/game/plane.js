@@ -1227,9 +1227,9 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       state.distanceFlown += Math.hypot(dx, dz);
     }
 
-    // Soft upper sky ceiling
-    if (state.position.y > 120) {
-      state.position.y = THREE.MathUtils.lerp(state.position.y, 120, 1 - Math.exp(-3 * dt));
+    // Soft upper sky ceiling (plenty of serene open sky above the cloud deck!)
+    if (state.position.y > 136) {
+      state.position.y = THREE.MathUtils.lerp(state.position.y, 136, 1 - Math.exp(-3 * dt));
       if (state.pitch > 0) state.pitch *= 1 - 2 * dt;
     }
 

@@ -1,5 +1,24 @@
 import * as THREE from 'three';
 
+export const CLOUD_DECK_BASE = 58;
+export const CLOUD_DECK_TOP = 86;
+
+const _cloudSampleScratch = { cloudFactor: 0, inCloudBand: 0 };
+
+/**
+ * Computes smooth cloud-altitude music factors for a given world Y height:
+ * - cloudFactor (0..1): 0 below the cloud deck, 1 peacefully above the clouds!
+ * - inCloudBand (0..1): peaks right while weaving through the fluffy cloud layer.
+ */
+export function sampleCloudAltitude(worldY, out = _cloudSampleScratch) {
+  const t = Math.max(0, Math.min(1, (worldY - CLOUD_DECK_BASE) / (CLOUD_DECK_TOP - CLOUD_DECK_BASE)));
+  out.cloudFactor = t * t * (3 - 2 * t);
+
+  const bandT = Math.max(0, Math.min(1, (worldY - (CLOUD_DECK_BASE - 4)) / (CLOUD_DECK_TOP - CLOUD_DECK_BASE + 12)));
+  out.inCloudBand = Math.sin(bandT * Math.PI);
+  return out;
+}
+
 const SKY_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldDir;
   void main() {
@@ -256,7 +275,7 @@ export function createSkySystem(scene, atmosphere, sharedUniforms) {
     }
     clusters.push({
       x: (rand() - 0.5) * CLOUD_SPAN,
-      y: 74 + rand() * 44,
+      y: CLOUD_DECK_BASE + rand() * (CLOUD_DECK_TOP - CLOUD_DECK_BASE),
       z: (rand() - 0.5) * CLOUD_SPAN,
       driftSpeed: 1.5 + rand() * 2.0,
       puffs,
