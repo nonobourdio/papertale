@@ -89,7 +89,6 @@
 
           <!-- Home Top Stats (Coins + Best Run) -->
           <div id="home-top-stats" class="hud-left-row">
-            <span class="kicker-tag">PAPERTALE // 3D</span>
             <div class="score-pill home-bank-pill" title="Total Coins">
               <span class="coin-icon" aria-hidden="true">
                 <svg viewBox="0 0 22 22" width="18" height="18" fill="none">
@@ -171,23 +170,11 @@
         <div class="home-shell">
           <h1 class="sr-only">Papertale — Origami Paper Plane Flight</h1>
 
-          <!-- Center Hero: Circular Comic Launch Dial + Shop & Equipped Plane Actions -->
+          <!-- Center Hero: Tap Anywhere Prompt + Shop & Plane Actions -->
           <div class="home-hero">
-            <div class="start-dial-wrap">
-              <button id="start-btn" class="start-dial" type="button" aria-label="Launch flight">
-                <span class="dial-ring dial-ring-cyan" aria-hidden="true"></span>
-                <span class="dial-ring dial-ring-pink" aria-hidden="true"></span>
-                <span class="dial-face">
-                  <span class="dial-halftone" aria-hidden="true"></span>
-                  <svg class="dial-plane-icon" viewBox="0 0 44 44" width="38" height="38" fill="none" aria-hidden="true">
-                    <path d="M39 7L5 21L18.5 26L39 7Z" fill="#1b1540" />
-                    <path d="M39 7L18.5 26L22 37L39 7Z" fill="#62e3ff" stroke="#1b1540" stroke-width="2.2" stroke-linejoin="round" />
-                    <path d="M39 7L27.5 29L35 32.5L39 7Z" fill="#ff4fa6" stroke="#1b1540" stroke-width="1.8" stroke-linejoin="round" />
-                  </svg>
-                  <span class="dial-label">FLY</span>
-                </span>
-              </button>
-            </div>
+            <button id="start-btn" class="tap-start-prompt" type="button" aria-label="Tap anywhere to start flight">
+              TAP ANYWHERE TO START
+            </button>
 
             <div class="home-action-row">
               <button id="open-shop-btn" class="shop-launch-btn" type="button">
@@ -199,9 +186,13 @@
                 <span id="home-shop-dot" class="afford-dot hidden" aria-label="Upgrade available">!</span>
               </button>
 
-              <button id="home-plane-pill" class="plane-chip-btn" type="button" title="Open Planes in Shop">
-                <span class="plane-chip-kicker">PLANE</span>
-                <strong id="home-plane-name">Classic Fold</strong>
+              <button id="home-plane-pill" class="plane-chip-btn" type="button" title="Open Planes in Shop" aria-label="Open Planes in Shop">
+                <svg class="plane-chip-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+                  <path d="M21.5 3.5L2.5 11.2L10 14L21.5 3.5Z" fill="#1b1540" stroke="#1b1540" stroke-width="1.4" stroke-linejoin="round" />
+                  <path d="M21.5 3.5L10 14L12 20.5L21.5 3.5Z" fill="#62e3ff" stroke="#1b1540" stroke-width="1.6" stroke-linejoin="round" />
+                  <path d="M21.5 3.5L15 16L19.5 18L21.5 3.5Z" fill="#ff4fa6" stroke="#1b1540" stroke-width="1.4" stroke-linejoin="round" />
+                </svg>
+                <span>PLANE</span>
               </button>
             </div>
           </div>
@@ -209,13 +200,10 @@
           <!-- Biome Selection Deck (Unlock via single-run meter milestones) -->
           <div class="home-biome-deck">
             <div class="deck-header">
-              <span class="nav-section-lbl">SELECT BIOME · HIGHER BIOMES = MORE COINS / RING</span>
+              <span class="nav-section-lbl">SELECT BIOME<span class="nav-section-extra"> · HIGHER BIOMES = MORE COINS / RING</span></span>
               <span id="home-next-milestone" class="milestone-hint">NEXT: SAKURA AT 500m</span>
             </div>
             <div id="home-biome-grid" class="biome-grid" role="list"></div>
-            <p class="gate-keys-note">
-              WASD / ARROWS TO GLIDE &middot; CLIMB USES ENERGY &middot; GOLDEN CIRCLES REFILL ENERGY &middot; SPACE BOOST &middot; Q / E ROLL
-            </p>
           </div>
         </div>
       </section>

@@ -69,7 +69,6 @@ const startBtn = document.getElementById('start-btn');
 const openShopBtn = document.getElementById('open-shop-btn');
 const homeShopDot = document.getElementById('home-shop-dot');
 const homePlanePill = document.getElementById('home-plane-pill');
-const homePlaneName = document.getElementById('home-plane-name');
 const homeBiomeGrid = document.getElementById('home-biome-grid');
 const homeNextMilestone = document.getElementById('home-next-milestone');
 
@@ -327,14 +326,12 @@ function renderShop(progress) {
     const row = document.createElement('div');
     row.className = 'upgrade-item';
     row.innerHTML = `
-      <div class="upgrade-info">
-        <div class="upgrade-name-row">
-          <span class="upgrade-name">${u.name}</span>
-          <span class="upgrade-bonus">${u.formatBonus(lvl)}</span>
-        </div>
-        <p class="upgrade-desc">${u.shortDesc}</p>
-        <div class="level-pips" aria-label="Level ${lvl} of ${u.maxLevel}">${pipsHtml}</div>
+      <div class="upgrade-name-row">
+        <span class="upgrade-name">${u.name}</span>
+        <span class="upgrade-bonus">${u.formatBonus(lvl)}</span>
       </div>
+      <p class="upgrade-desc">${u.shortDesc}</p>
+      <div class="level-pips" aria-label="Level ${lvl} of ${u.maxLevel}">${pipsHtml}</div>
       <button type="button" class="shop-buy-btn" ${maxed || !canAfford ? 'disabled' : ''}>
         ${maxed ? 'MAXED' : `${cost} COINS`}
       </button>
@@ -489,9 +486,6 @@ function syncProgressUI(progress) {
   homeBestMeters.textContent = formatMeters(progress.bestMeters);
   homeShopDot.classList.toggle('hidden', !progress.canAffordShop);
   deathShopDot.classList.toggle('hidden', !progress.canAffordShop);
-
-  const equipped = game.getPlaneList().find((p) => p.id === progress.equippedPlane);
-  if (equipped) homePlaneName.textContent = equipped.name;
 
   renderBiomeGrid(progress);
   if (!shopOverlay.classList.contains('hidden')) {
@@ -752,8 +746,18 @@ function launchRun() {
   }, 520);
 }
 
-// Home Menu events
-startBtn.addEventListener('click', launchRun);
+// Home Menu events (tap anywhere on open screen or prompt to start)
+startBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (game.getMode() !== 'home') return;
+  launchRun();
+});
+homeOverlay.addEventListener('click', (e) => {
+  if (game.getMode() !== 'home') return;
+  if (!shopOverlay.classList.contains('hidden')) return;
+  if (e.target.closest('.home-action-row, .home-biome-deck, button, a, input')) return;
+  launchRun();
+});
 openShopBtn.addEventListener('click', () => openShop('upgrades', 'home'));
 homePlanePill.addEventListener('click', () => openShop('planes', 'home'));
 closeShopBtn.addEventListener('click', closeShop);
