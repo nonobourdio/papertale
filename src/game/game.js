@@ -185,7 +185,6 @@ export function createGame(canvas, uiCallbacks = {}) {
   let runNewBest = false;
   let runUnlockedBiomes = [];
   let runCrashSurface = 'ground';
-  let runCrashOutOfEnergy = false;
   let adDoubled = false;
   let runBestNotified = false;
   let initialBestBeforeRun = progress.bestMeters;
@@ -218,7 +217,6 @@ export function createGame(canvas, uiCallbacks = {}) {
   let treeBrushCooldown = 0;
   let rollSparkleTimer = 0;
   let lastBoostState = false;
-  let wasEnergyDepleted = false;
   let chromaticPulse = 0;
   let speedLinesSmooth = 0;
   let rafId = null;
@@ -418,7 +416,6 @@ export function createGame(canvas, uiCallbacks = {}) {
       totalCoins: progress.coins,
       isNewBest: runNewBest,
       crashSurface: runCrashSurface,
-      crashOutOfEnergy: runCrashOutOfEnergy,
       biome: BIOMES[activeBiomeId],
       unlockedBiomes: [...runUnlockedBiomes],
       nextLockedBiome: getNextLockedBiome(progress),
@@ -445,14 +442,12 @@ export function createGame(canvas, uiCallbacks = {}) {
     runRingCoins += gained;
     runRings += 1;
     runStreak += 1;
-
     // Sync collected flag back to activeCourse.rings so waypoint advances cleanly
     if (activeCourse && ringRef && typeof ringRef.index === 'number') {
       const cr = activeCourse.rings[ringRef.index];
       if (cr) cr.collected = true;
     }
 
-    const surgeInfo = plane.triggerRingSurge();
     if (stylish) {
       runRollCatches += 1;
       plane.onBarrelRollRingCatch();
@@ -461,21 +456,9 @@ export function createGame(canvas, uiCallbacks = {}) {
     progress.totalRings += 1;
     saveProgress(progress);
 
-    collectibles.spawnEnergyRefillBurst(
-      plane.state.position.x,
-      plane.state.position.y,
-      plane.state.position.z,
-      surgeInfo.wasDepleted
-    );
+    plane.triggerRingSurge();
     audio.playRingChime(runStreak, stylish);
-    if (surgeInfo.wasDepleted) {
-      wasEnergyDepleted = false;
-      audio.playEnergyRecovered();
-    }
-    chromaticPulse = Math.min(
-      1.0,
-      chromaticPulse + (stylish ? 0.78 : 0.55) + (surgeInfo.wasDepleted ? 0.25 : 0)
-    );
+    chromaticPulse = Math.min(1.0, chromaticPulse + (stylish ? 0.78 : 0.55));
 
     evaluateTutorialSteps(false);
 
@@ -487,13 +470,7 @@ export function createGame(canvas, uiCallbacks = {}) {
         stylish,
         totalCoins: progress.coins,
         rings: runRings,
-        energyRefilled: true,
-        wasEnergyDepleted: surgeInfo.wasDepleted,
-        energy: plane.state.energy,
       });
-    }
-    if (surgeInfo.wasDepleted && uiCallbacks.onEnergyRecovered) {
-      uiCallbacks.onEnergyRecovered({ energy: plane.state.energy, stylish });
     }
     if (stylish && uiCallbacks.onBarrelRollCatch) {
       uiCallbacks.onBarrelRollCatch({ gained, bonus, runRollCatches });
@@ -516,7 +493,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       rings: runRings,
       totalRings: activeCourse.rings.length,
       rollCatches: runRollCatches,
-      finishEnergy: plane.state.energy,
+      finishEnergy: 1,
     };
 
     const starResult = evaluateLevelStars(activeLevel, finishStats);
@@ -538,7 +515,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       rings: runRings,
       totalRings: activeCourse.rings.length,
       rollCatches: runRollCatches,
-      finishEnergyPct: Math.round(plane.state.energy * 100),
+      finishEnergyPct: 100,
       stars: starResult.stars,
       criteria: starResult.criteria,
       ringCoins: runRingCoins,
@@ -565,7 +542,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     if (mode !== 'playing') return;
     mode = 'dead';
     runCrashSurface = plane.state.crashSurface || 'ground';
-    runCrashOutOfEnergy = Boolean(plane.state.isEnergyDepleted);
     controls.setEnabled(false);
 
     const p = plane.state.position;
@@ -629,11 +605,6 @@ export function createGame(canvas, uiCallbacks = {}) {
       bestMeters: Math.max(progress.bestMeters, runMeters),
       nextLockedBiome: nextLocked,
       breeze: plane.state.breeze,
-      energy: plane.state.energy,
-      isEnergyDepleted: plane.state.isEnergyDepleted,
-      isClimbingWithEnergy: plane.state.isClimbingWithEnergy,
-      climbDenied: plane.state.climbDenied,
-      energyRefillPulse: plane.state.energyRefillPulse,
       barrelRollReady: plane.state.barrelRollReady,
       isBarrelRolling: plane.state.isBarrelRolling,
       barrelRollDir: plane.state.barrelRollDir,
@@ -710,12 +681,9 @@ export function createGame(canvas, uiCallbacks = {}) {
     const rollArc = plane.state.isBarrelRolling
       ? Math.sin(plane.state.barrelRollProgress * Math.PI)
       : 0;
-    const fallCam = plane.state.isEnergyDepleted
-      ? THREE.MathUtils.clamp(plane.state.outOfEnergyTime / 0.8, 0, 1)
-      : 0;
     const chaseDist =
-      8.4 + speedRatio * 2.2 + (plane.state.isBoosting ? 1.15 : 0) + rollArc * 0.95 + fallCam * 0.7;
-    const chaseHeight = 2.95 - plane.state.pitch * 1.45 + fallCam * 0.55;
+      8.4 + speedRatio * 2.2 + (plane.state.isBoosting ? 1.15 : 0) + rollArc * 0.95;
+    const chaseHeight = 2.95 - plane.state.pitch * 1.45;
 
     _camGoal.copy(pPos).addScaledVector(_forward, -chaseDist);
     _camGoal.y += chaseHeight;
@@ -726,7 +694,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     }
 
     _lookGoal.copy(pPos).addScaledVector(_forward, 15.5);
-    _lookGoal.y += 0.65 - fallCam * 1.25;
+    _lookGoal.y += 0.65;
 
     if (!cameraInitialized) {
       camera.position.copy(_camGoal);
@@ -742,8 +710,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       speedRatio * 7.8 +
       (plane.state.isBoosting ? 2.6 : 0) +
       (plane.state.surgeTimer > 0 ? 2.4 : 0) +
-      rollArc * 4.2 +
-      fallCam * 2.2;
+      rollArc * 4.2;
     if (Math.abs(camera.fov - targetFov) > 0.02) {
       camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-4.8 * dt));
       camera.updateProjectionMatrix();
@@ -882,22 +849,12 @@ export function createGame(canvas, uiCallbacks = {}) {
       }
       lastBoostState = plane.state.isBoosting;
 
-      if (plane.state.isEnergyDepleted && !wasEnergyDepleted) {
-        wasEnergyDepleted = true;
-        audio.playEnergyDepleted();
-        chromaticPulse = Math.max(chromaticPulse, 0.36);
-        if (uiCallbacks.onEnergyDepleted) uiCallbacks.onEnergyDepleted();
-        emitHud(true);
-      } else if (!plane.state.isEnergyDepleted && wasEnergyDepleted) {
-        wasEnergyDepleted = false;
-      }
-
       runMeters = Math.floor(plane.state.distanceFlown);
 
       // Level-Mode Course Logic (Progress, Tutorials, Hints, Finish Gate)
       if (isLevelMode() && activeCourse && activeLevel) {
         if (Math.abs(input.steer) > 0.14) levelUsedSteer = true;
-        if (input.pitch > 0.14 || plane.state.isClimbingWithEnergy) levelUsedClimb = true;
+        if (input.pitch > 0.14) levelUsedClimb = true;
         if (thermalStrength > 0.14) levelUsedThermal = true;
         if (plane.state.isBoosting) levelUsedBoost = true;
 
@@ -1012,9 +969,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     const rollArc = plane.state.isBarrelRolling
       ? Math.sin(plane.state.barrelRollProgress * Math.PI)
       : 0;
-    const fallUrgency = plane.state.isEnergyDepleted
-      ? THREE.MathUtils.clamp(plane.state.outOfEnergyTime / 0.9, 0, 1)
-      : 0;
     const targetSpeedLines =
       mode === 'playing'
         ? Math.min(
@@ -1022,8 +976,7 @@ export function createGame(canvas, uiCallbacks = {}) {
             speedNorm * 0.52 +
               (plane.state.isBoosting ? 0.36 : 0) +
               (plane.state.surgeTimer > 0 ? 0.28 : 0) +
-              rollArc * 0.42 +
-              fallUrgency * 0.24
+              rollArc * 0.42
           )
         : 0.0;
     speedLinesSmooth += (targetSpeedLines - speedLinesSmooth) * (1 - Math.exp(-7.0 * dt));
@@ -1032,8 +985,7 @@ export function createGame(canvas, uiCallbacks = {}) {
       0.12 +
       chromaticPulse * 0.58 +
       (plane.state.isBoosting ? 0.18 : 0) +
-      rollArc * 0.22 +
-      fallUrgency * 0.14;
+      rollArc * 0.22;
 
     postProcess.render(scene, camera, {
       chromatic: chromaticAmt,
@@ -1111,7 +1063,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     runNewBest = false;
     runUnlockedBiomes = [];
     runCrashSurface = 'ground';
-    runCrashOutOfEnergy = false;
     adDoubled = false;
     runBestNotified = false;
     initialBestBeforeRun = progress.bestMeters;
@@ -1132,7 +1083,6 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     rollSparkleTimer = 0;
     lastBoostState = false;
-    wasEnergyDepleted = false;
   }
 
   function startLevel(levelId = progress.selectedLevelId, { muted } = {}) {

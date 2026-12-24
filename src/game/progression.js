@@ -133,7 +133,7 @@ export const UPGRADES = {
   glide: {
     id: 'glide',
     name: 'Glide Wings',
-    shortDesc: 'Lower sink rate, stronger thermals & less climb energy drain.',
+    shortDesc: 'Lower sink rate & stronger thermal lift so every run flies further.',
     maxLevel: 5,
     costs: [8, 18, 36, 68, 120],
     formatBonus: (lvl) => (lvl === 0 ? 'Base lift' : `-${lvl * 12}% sink · +${lvl * 14}% thermal`),
@@ -460,16 +460,6 @@ export function computeFlightStats(progress) {
   const ringSurgeSpeed = 5.5 + uSpeed * 0.6;
   const ringBreezeRefill = 0.28 + uBreeze * 0.045;
 
-  // Flight energy: lets player steer upward; drains on climb & gently in flight; refilled by golden circles
-  const energyEfficiency =
-    1.0 + uGlide * 0.08 + uBreeze * 0.06 + plane.bonuses.glide * 0.25 + plane.bonuses.breeze * 0.2;
-  const energyPassiveDrain = 0.028 / energyEfficiency;
-  const energyDiveDrain = 0.01 / energyEfficiency;
-  const energyUpInputDrain = 0.23 / energyEfficiency;
-  const energyPitchHoldDrain = 0.12 / energyEfficiency;
-  const energyBoostDrain = 0.04 / energyEfficiency;
-  const ringEnergyRefill = 0.2;
-
   const handlingMul = 1.0 + plane.bonuses.handling;
   const ringCatchRadius = 6.0 + uMagnet * 0.85;
 
@@ -488,12 +478,6 @@ export function computeFlightStats(progress) {
     boostLift,
     ringSurgeSpeed,
     ringBreezeRefill,
-    energyPassiveDrain,
-    energyDiveDrain,
-    energyUpInputDrain,
-    energyPitchHoldDrain,
-    energyBoostDrain,
-    ringEnergyRefill,
     handlingMul,
     ringCatchRadius,
     bonusCoinsPerRing: plane.bonuses.coinBonus || 0,

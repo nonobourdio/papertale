@@ -325,35 +325,6 @@ export function createAudioEngine() {
     playTone(540 + Math.random() * 140, 0.035, 0.18, 0, 'sine', false);
   }
 
-  function playEnergyDepleted() {
-    if (!ctx || muted || ctx.state !== 'running') return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(340, now);
-    osc.frequency.exponentialRampToValueAtTime(145, now + 0.34);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.095, now + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
-
-    osc.connect(gain);
-    gain.connect(sfxGain);
-    osc.start(now);
-    osc.stop(now + 0.4);
-
-    playTone(220, 0.055, 0.28, 0.09, 'sine', false);
-  }
-
-  function playEnergyRecovered() {
-    if (!ctx || muted || ctx.state !== 'running') return;
-    music.triggerClutchDropIn();
-    playTone(440.0, 0.09, 0.42, 0.0, 'triangle', true);
-    playTone(587.33, 0.1, 0.48, 0.055, 'sine', true);
-    playTone(880.0, 0.11, 0.62, 0.11, 'sine', true);
-  }
-
   function playLevelVictoryFanfare(stars = 1) {
     if (!ctx || muted || ctx.state !== 'running') return;
     const notes = [440.0, 587.33, 739.99, 880.0, 1174.66];
@@ -400,8 +371,8 @@ export function createAudioEngine() {
     _musicState.isOverWater = planeState.isOverWater;
     _musicState.thermalStrength = thermalStrength;
     _musicState.thermalHeightRatio = thermalTel.heightRatio || 0;
-    _musicState.energy = planeState.energy;
-    _musicState.isEnergyDepleted = planeState.isEnergyDepleted;
+    _musicState.energy = 1.0;
+    _musicState.isEnergyDepleted = false;
     _musicState.ringStreak = musicMeta ? musicMeta.ringStreak || 0 : 0;
     _musicState.biomeId = musicMeta ? musicMeta.biomeId || 'cobalt' : 'cobalt';
     _musicState.isLevelMode = Boolean(musicMeta && musicMeta.isLevelMode);
@@ -420,7 +391,6 @@ export function createAudioEngine() {
     const rollArc = planeState.isBarrelRolling
       ? Math.sin((planeState.barrelRollProgress || 0) * Math.PI)
       : 0;
-    const depletedShift = mode === 'playing' && planeState.isEnergyDepleted ? -75 : 0;
     const cloudAirSoften = 1.0 - cloudFactor * 0.42;
     const thermalYield = 1.0 - thermalStrength * 0.44;
 
@@ -430,8 +400,7 @@ export function createAudioEngine() {
         speedNorm * 640 +
         (planeState.isBoosting ? 185 : 0) +
         (planeState.isSkimming ? 140 : 0) +
-        rollArc * 360 +
-        depletedShift) *
+        rollArc * 360) *
         (1.0 + cloudFactor * 0.22)
     );
     const targetGain =
@@ -476,8 +445,6 @@ export function createAudioEngine() {
     playUiPop,
     playSoftGust,
     playLeafRustle,
-    playEnergyDepleted,
-    playEnergyRecovered,
     playLevelVictoryFanfare,
     playTutorialStepCheck,
     setMuted,

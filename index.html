@@ -454,10 +454,7 @@
 
           <div class="death-top">
             <div>
-              <div class="death-badges-row">
-                <span id="death-biome-badge" class="kicker-tag">LVL 01 · FIRST GLIDE</span>
-                <span id="death-energy-tag" class="energy-empty-sticker hidden">OUT OF ENERGY</span>
-              </div>
+              <span id="death-biome-badge" class="kicker-tag">LVL 01 · FIRST GLIDE</span>
               <h2 id="death-heading">CRASHED!</h2>
             </div>
             <span id="death-new-best" class="new-best-sticker hidden">NEW BEST!</span>
@@ -576,29 +573,9 @@
       </section>
 
       <!-- ================================================================
-           BOTTOM COMIC ENERGY METER, BREEZE BOOST, BARREL ROLL & TELEMETRY
+           BOTTOM COMIC BREEZE METER, BARREL ROLL PILL & FLIGHT TELEMETRY
            ================================================================ -->
-      <footer id="hud-bottom" class="hud-bottom hidden" aria-label="Flight energy, breeze boost, barrel roll, and telemetry">
-        <div id="energy-pill" class="energy-pill" title="Flight energy — needed to steer up; pass through golden circles to refill">
-          <span class="energy-icon" aria-hidden="true">
-            <svg viewBox="0 0 20 20" width="15" height="15" fill="none">
-              <path
-                d="M11.3 2.2L4.6 10.7H9.6L8.7 17.8L15.4 9.3H10.4L11.3 2.2Z"
-                fill="currentColor"
-                stroke="#1b1540"
-                stroke-width="1.6"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </span>
-          <span id="energy-label" class="energy-lbl">ENERGY</span>
-          <div id="energy-track" class="energy-track">
-            <div id="energy-fill" class="energy-fill"></div>
-          </div>
-          <strong id="energy-pct" class="energy-pct">100%</strong>
-          <span id="energy-climb-arrow" class="energy-climb-arrow" aria-hidden="true">▲</span>
-        </div>
-
+      <footer id="hud-bottom" class="hud-bottom hidden" aria-label="Breeze meter, barrel roll, and flight telemetry">
         <div class="hud-bottom-row">
           <div class="telemetry-pill">
             <span class="tele-stat"><span class="tele-lbl">SPD</span> <strong id="hud-spd">27</strong></span>
