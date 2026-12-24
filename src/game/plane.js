@@ -889,13 +889,12 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
   }
 
   function onBarrelRollRingCatch() {
-    // Reward skillful mid-roll ring catches with faster roll recharge, bonus breeze & bonus energy
+    // Reward skillful mid-roll ring catches with faster roll recharge & bonus breeze
     state.barrelRollCooldown = Math.max(
       state.isBarrelRolling ? (1.0 - state.barrelRollProgress) * BARREL_ROLL_DURATION : 0,
       state.barrelRollCooldown - 0.95
     );
     state.breeze = Math.min(1.0, state.breeze + 0.14);
-    state.energy = Math.min(1.0, state.energy + 0.14);
   }
 
   function triggerRingSurge() {

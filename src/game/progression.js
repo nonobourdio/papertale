@@ -148,10 +148,10 @@ export const UPGRADES = {
   breeze: {
     id: 'breeze',
     name: 'Breeze Tank',
-    shortDesc: 'Longer boost, quicker recharge & bigger golden circle energy refills.',
+    shortDesc: 'Longer boost duration, stronger climb thrust & quicker recharge.',
     maxLevel: 5,
     costs: [10, 22, 44, 80, 140],
-    formatBonus: (lvl) => (lvl === 0 ? 'Base tank' : `+${lvl * 18}% boost · +${lvl * 4}% ring energy`),
+    formatBonus: (lvl) => (lvl === 0 ? 'Base tank' : `+${lvl * 18}% boost · +${lvl * 16}% regen`),
   },
   magnet: {
     id: 'magnet',
@@ -321,7 +321,7 @@ export function computeFlightStats(progress) {
   const energyUpInputDrain = 0.23 / energyEfficiency;
   const energyPitchHoldDrain = 0.12 / energyEfficiency;
   const energyBoostDrain = 0.04 / energyEfficiency;
-  const ringEnergyRefill = Math.min(0.75, 0.48 + uBreeze * 0.04 + plane.bonuses.breeze * 0.18);
+  const ringEnergyRefill = 0.2;
 
   const handlingMul = 1.0 + plane.bonuses.handling;
   const ringCatchRadius = 6.0 + uMagnet * 0.85;

@@ -615,7 +615,7 @@ const game = createGame(canvas, {
     if (performance.now() - lastMilestoneToastAt < 4500) return;
     showTextBubble(
       'BARREL ROLL CATCH!',
-      `+${gained} coins (+${bonus} style bonus) & bonus energy refill!`,
+      `+${gained} coins (+${bonus} style bonus) & faster roll recharge!`,
       2400
     );
   },
