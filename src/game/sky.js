@@ -36,7 +36,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uMidColor;
   uniform vec3 uHorizonColor;
   uniform vec3 uHorizonBlush;
-  uniform vec3 uFogColor;
+  uniform vec3 uHorizonFogColor;
   uniform vec3 uSunColor;
   uniform vec3 uSunRingColor;
   uniform vec3 uSunDirection;
@@ -44,8 +44,6 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uTime;
   uniform float uHalftoneGlobal;
   uniform float uAboveClouds;
-  uniform vec3 uCloudTop;
-  uniform vec3 uSunLightColor;
 
   varying vec3 vWorldDir;
 
@@ -70,12 +68,10 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float blushBand = exp(-pow((h - 0.11) * 4.8, 2.0));
     sky = mix(sky, uHorizonBlush, blushBand * 0.40);
 
-    // Radiant sunlit mist rim where the endless Cloud Sea meets the horizon above the lid
+    // Radiant sunlit mist rim where the horizon meets the terrain vista & endless Cloud Sea
     float horizonVeil = 1.0 - smoothstep(-0.01, 0.11, h);
     horizonVeil = horizonVeil * horizonVeil * (3.0 - 2.0 * horizonVeil);
-    vec3 aboveSeaHorizon = mix(uCloudTop, uSunLightColor, 0.28);
-    vec3 effectiveFog = mix(uFogColor, mix(uFogColor, aboveSeaHorizon, 0.58), uAboveClouds);
-    sky = mix(sky, effectiveFog, horizonVeil);
+    sky = mix(sky, uHorizonFogColor, horizonVeil);
 
     // Staggered comic halftone dot matrix rising softly from the lower sky
     if (uHalftoneGlobal > 0.01) {
@@ -129,22 +125,20 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
  * colossal 260m+ volumetric cloud towers and the 360m sky ceiling.
  */
 export function createSkySystem(scene, atmosphere, sharedUniforms) {
-  const skyGeo = new THREE.SphereGeometry(1300, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(1600, 32, 20);
   const skyUniforms = {
     uZenithColor: { value: atmosphere.skyZenith.clone() },
     uMidColor: { value: atmosphere.skyMid.clone() },
     uHorizonColor: { value: atmosphere.skyHorizon.clone() },
     uHorizonBlush: { value: atmosphere.horizonBlush.clone() },
-    uFogColor: sharedUniforms.uFogColor,
+    uHorizonFogColor: sharedUniforms.uHorizonFogColor,
     uSunColor: { value: atmosphere.sunColor.clone() },
     uSunRingColor: { value: atmosphere.sunRingColor.clone() },
     uSunDirection: { value: atmosphere.sunDirection.clone() },
     uStarVisibility: { value: atmosphere.starVisibility },
     uTime: sharedUniforms.uTime,
     uHalftoneGlobal: sharedUniforms.uHalftoneGlobal,
-    uAboveClouds: { value: 0.0 },
-    uCloudTop: { value: atmosphere.cloudTop.clone() },
-    uSunLightColor: sharedUniforms.uSunColor,
+    uAboveClouds: sharedUniforms.uAboveClouds,
   };
   const skyMat = new THREE.ShaderMaterial({
     vertexShader: SKY_VERTEX_SHADER,
@@ -170,10 +164,6 @@ export function createSkySystem(scene, atmosphere, sharedUniforms) {
     skyUniforms.uSunRingColor.value.copy(currentAtmo.sunRingColor);
     skyUniforms.uSunDirection.value.copy(currentAtmo.sunDirection);
     skyUniforms.uStarVisibility.value = currentAtmo.starVisibility;
-    skyUniforms.uCloudTop.value.copy(currentAtmo.cloudTop);
-
-    const aboveT = Math.max(0, Math.min(1, (refPos.y - 74.0) / (118.0 - 74.0)));
-    skyUniforms.uAboveClouds.value = aboveT * aboveT * (3.0 - 2.0 * aboveT);
   }
 
   function dispose() {

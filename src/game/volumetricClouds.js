@@ -394,7 +394,7 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
   uniform vec3 uMidColor;
   uniform vec3 uHorizonColor;
   uniform vec3 uHorizonBlush;
-  uniform vec3 uFogColor;
+  uniform vec3 uHorizonFogColor;
   uniform vec3 uShadowTint;
   uniform vec3 uCloudTop;
   uniform vec3 uCloudBelly;
@@ -665,9 +665,7 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
     skyHaze = mix(skyHaze, uHorizonBlush, exp(-pow((rayH - 0.11) * 4.8, 2.0)) * 0.40);
     float hVeil = 1.0 - smoothstep(-0.01, 0.11, rayH);
     hVeil = hVeil * hVeil * (3.0 - 2.0 * hVeil);
-    vec3 aboveSeaHorizon = mix(uCloudTop, uSunLightColor, 0.28);
-    vec3 effectiveFog = mix(uFogColor, mix(uFogColor, aboveSeaHorizon, 0.58), uAboveClouds);
-    skyHaze = mix(skyHaze, effectiveFog, hVeil);
+    skyHaze = mix(skyHaze, uHorizonFogColor, hVeil);
 
     // 5. Two-level adaptive surface-refining raymarcher:
     //    Coarse cruise steps fly across clear sky -> snaps back & refines tightly upon hitting cloud surface!
@@ -901,7 +899,7 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
     uCloudResolution: { value: new THREE.Vector2(cw, ch) },
     uTime: sharedUniforms.uTime,
     uQualitySteps: { value: qualitySteps },
-    uAboveClouds: { value: 0.0 },
+    uAboveClouds: sharedUniforms.uAboveClouds,
     uSunDirection: { value: atmosphere.sunDirection.clone() },
     uSunColor: { value: atmosphere.sunColor.clone() },
     uSunLightColor: sharedUniforms.uSunColor,
@@ -909,7 +907,7 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
     uMidColor: { value: atmosphere.skyMid.clone() },
     uHorizonColor: { value: atmosphere.skyHorizon.clone() },
     uHorizonBlush: { value: atmosphere.horizonBlush.clone() },
-    uFogColor: sharedUniforms.uFogColor,
+    uHorizonFogColor: sharedUniforms.uHorizonFogColor,
     uShadowTint: sharedUniforms.uShadowTint,
     uCloudTop: { value: atmosphere.cloudTop.clone() },
     uCloudBelly: { value: atmosphere.cloudBelly.clone() },
@@ -1046,10 +1044,8 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
     const tNow = sharedUniforms.uTime.value;
     const refPos = cameraPos || playerPos;
 
-    // Smooth "above the cloud lid" world transition factor (74m -> 118m)
-    const aboveT = Math.max(0, Math.min(1, (refPos.y - 74.0) / (118.0 - 74.0)));
-    const aboveSmooth = aboveT * aboveT * (3.0 - 2.0 * aboveT);
-    raymarchUniforms.uAboveClouds.value = aboveSmooth;
+    // Read shared "above the cloud lid" transition factor (74m -> 118m)
+    const aboveSmooth = sharedUniforms.uAboveClouds.value;
 
     const camSample = sampleLandscapeCPU(refPos.x, refPos.y, refPos.z, tNow);
     const planeSample = sampleLandscapeCPU(playerPos.x, playerPos.y, playerPos.z, tNow);

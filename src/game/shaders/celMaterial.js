@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 
+const _aboveSeaHorizon = new THREE.Color();
+const _effectiveFog = new THREE.Color();
+
 /**
  * Shared uniform block synced once per frame from the live blended biome atmosphere.
  * Every cel-shaded object in the world shares these references (O(1) scene-wide lighting & halftone sync).
@@ -13,15 +16,22 @@ export function createSharedCelUniforms(atmosphere) {
     uRimCyan: { value: atmosphere.rimCyan.clone() },
     uRimPink: { value: atmosphere.rimPink.clone() },
     uFogColor: { value: atmosphere.fogColor.clone() },
+    uHorizonFogColor: { value: atmosphere.fogColor.clone() },
     uFogDensity: { value: atmosphere.fogDensity },
     uOutlineColor: { value: atmosphere.outlineColor.clone() },
+    uAboveClouds: { value: 0.0 },
     uTime: { value: 0 },
     uHalftoneGlobal: { value: 1.0 },
     uCloudAlpha: { value: 0.0 },
   };
 }
 
-export function syncSharedCelUniforms(shared, atmosphere, elapsedTime) {
+export function syncSharedCelUniforms(shared, atmosphere, elapsedTime, cameraY = 0) {
+  const aboveT = Math.max(0, Math.min(1, (cameraY - 74.0) / (118.0 - 74.0)));
+  const aboveSmooth = aboveT * aboveT * (3.0 - 2.0 * aboveT);
+  _aboveSeaHorizon.copy(atmosphere.cloudTop).lerp(atmosphere.sunLightColor, 0.28);
+  _effectiveFog.copy(atmosphere.fogColor).lerp(_aboveSeaHorizon, 0.58 * aboveSmooth);
+
   shared.uSunDir.value.copy(atmosphere.sunDirection);
   shared.uSunColor.value.copy(atmosphere.sunLightColor);
   shared.uShadowTint.value.copy(atmosphere.shadowTint);
@@ -29,8 +39,10 @@ export function syncSharedCelUniforms(shared, atmosphere, elapsedTime) {
   shared.uRimCyan.value.copy(atmosphere.rimCyan);
   shared.uRimPink.value.copy(atmosphere.rimPink);
   shared.uFogColor.value.copy(atmosphere.fogColor);
+  shared.uHorizonFogColor.value.copy(_effectiveFog);
   shared.uFogDensity.value = atmosphere.fogDensity;
   shared.uOutlineColor.value.copy(atmosphere.outlineColor);
+  shared.uAboveClouds.value = aboveSmooth;
   shared.uTime.value = elapsedTime;
 }
 
@@ -81,6 +93,7 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
   uniform float uFlatShading;
   uniform float uUseMap;
   uniform sampler2D uMap;
+  uniform float uPropFade;
 
   // Shared live biome uniforms
   uniform vec3 uSunDir;
@@ -89,7 +102,7 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uHalftoneTint;
   uniform vec3 uRimCyan;
   uniform vec3 uRimPink;
-  uniform vec3 uFogColor;
+  uniform vec3 uHorizonFogColor;
   uniform float uFogDensity;
   uniform float uHalftoneGlobal;
 
@@ -110,7 +123,38 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
     return 1.0 - smoothstep(radius - 0.06, radius + 0.06, dist);
   }
 
+  // Stable screen-space 4x4 Bayer threshold for seamless prop fade inside chunk boundary
+  float bayer4x4(vec2 p) {
+    vec2 cell = floor(mod(p, 4.0));
+    float idx = cell.x + cell.y * 4.0;
+    float m = 0.0;
+    if (idx < 0.5) m = 0.0;
+    else if (idx < 1.5) m = 8.0;
+    else if (idx < 2.5) m = 2.0;
+    else if (idx < 3.5) m = 10.0;
+    else if (idx < 4.5) m = 12.0;
+    else if (idx < 5.5) m = 4.0;
+    else if (idx < 6.5) m = 14.0;
+    else if (idx < 7.5) m = 6.0;
+    else if (idx < 8.5) m = 3.0;
+    else if (idx < 9.5) m = 11.0;
+    else if (idx < 10.5) m = 1.0;
+    else if (idx < 11.5) m = 9.0;
+    else if (idx < 12.5) m = 15.0;
+    else if (idx < 13.5) m = 7.0;
+    else if (idx < 14.5) m = 13.0;
+    else m = 5.0;
+    return (m + 0.5) / 16.0;
+  }
+
   void main() {
+    float horizDist = length(vWorldPos.xz - cameraPosition.xz);
+    // Dissolve instanced chunk props past the outline fade (152u) and before the 3x3 chunk edge (~190u)
+    if (uPropFade > 0.5 && horizDist > 152.0) {
+      float keep = 1.0 - smoothstep(152.0, 188.0, horizDist);
+      if (keep <= bayer4x4(gl_FragCoord.xy)) discard;
+    }
+
     vec3 N = normalize(vWorldNormal);
     if (!gl_FrontFacing) N = -N;
 
@@ -165,15 +209,14 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
     // Self-lit emissive (glowing cottage windows, neon crystal spires, rings, lanterns)
     col += uEmissive * uEmissiveIntensity;
 
-    // Seamless two-stage horizon mist: soft exponential haze + silky cubic veil
-    // that reaches 100% exact sky-horizon match BEFORE the loaded chunk boundary (~200u)
+    // Seamless two-stage horizon mist matching the sky dome & cloud-sea horizon
+    // across the full vista terrain skirt (~1220u outer radius)
     float dist = length(cameraPosition - vWorldPos);
-    float horizDist = length(vWorldPos.xz - cameraPosition.xz);
     float expFog = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-    float veil = smoothstep(88.0, 194.0, horizDist);
+    float veil = smoothstep(740.0, 1040.0, horizDist);
     veil = veil * veil * (3.0 - 2.0 * veil);
     float fogFactor = clamp(max(expFog, veil), 0.0, 1.0);
-    col = mix(col, uFogColor, fogFactor);
+    col = mix(col, uHorizonFogColor, fogFactor);
 
     gl_FragColor = vec4(col, uOpacity);
     #include <colorspace_fragment>
@@ -199,6 +242,7 @@ export function createCelMaterial(sharedUniforms, options = {}) {
     transparent = false,
     opacity = 1.0,
     depthWrite = true,
+    propFade = false,
   } = options;
 
   const mat = new THREE.ShaderMaterial({
@@ -217,6 +261,7 @@ export function createCelMaterial(sharedUniforms, options = {}) {
       uFlatShading: { value: flatShading ? 1.0 : 0.0 },
       uUseMap: { value: map ? 1.0 : 0.0 },
       uMap: { value: map },
+      uPropFade: { value: propFade ? 1.0 : 0.0 },
     },
     vertexColors,
     side,
@@ -244,13 +289,13 @@ export function createInkOutlineMaterial(sharedUniforms, thickness = 0.045) {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 uOutlineColor;
-      uniform vec3 uFogColor;
+      uniform vec3 uHorizonFogColor;
       uniform float uFogDensity;
       varying vec3 vWorldPos;
       void main() {
         float dist = length(cameraPosition - vWorldPos);
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-        vec3 col = mix(uOutlineColor, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        vec3 col = mix(uOutlineColor, uHorizonFogColor, clamp(fogFactor, 0.0, 1.0));
         gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
       }
@@ -258,7 +303,7 @@ export function createInkOutlineMaterial(sharedUniforms, thickness = 0.045) {
     uniforms: {
       uThickness: { value: thickness },
       uOutlineColor: sharedUniforms.uOutlineColor,
-      uFogColor: sharedUniforms.uFogColor,
+      uHorizonFogColor: sharedUniforms.uHorizonFogColor,
       uFogDensity: sharedUniforms.uFogDensity,
     },
     side: THREE.BackSide,

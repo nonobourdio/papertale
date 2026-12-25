@@ -126,7 +126,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     55,
     window.innerWidth / window.innerHeight,
     0.6,
-    1500
+    1800
   );
 
   // 2. Live Biome Atmosphere & Shared Cel Shader Uniforms
@@ -953,12 +953,12 @@ export function createGame(canvas, uiCallbacks = {}) {
     sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
     const atmoAlpha = 1 - Math.exp(-3.2 * dt);
     updateAtmosphereFromWeights(atmosphere, _biomeWeights, atmoAlpha, null);
-    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
-    scene.background.copy(atmosphere.fogColor);
 
-    // 4. Update Camera, Sky, Volumetric Clouds, World, Waypoint Projection & Multi-Track Audio
+    // 4. Update Camera, Shared Horizon Fog, Sky, Volumetric Clouds, World, Waypoint Projection & Multi-Track Audio
     updateCamera(dt);
     camera.updateMatrixWorld();
+    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime, camera.position.y);
+    scene.background.copy(sharedUniforms.uHorizonFogColor.value);
     sky.update(dt, plane.state.position, atmosphere, camera.position);
     const cloudField = volumetricClouds.update(dt, plane.state.position, atmosphere, camera.position);
     world.update(elapsedTime, plane.state.position, atmosphere);
@@ -1025,8 +1025,8 @@ export function createGame(canvas, uiCallbacks = {}) {
     plane.resetForBiome(b.anchorX, b.anchorZ, isRunStart);
     sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
     updateAtmosphereFromWeights(atmosphere, _biomeWeights, 1.0, null);
-    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
-    scene.background.copy(atmosphere.fogColor);
+    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime, camera.position.y);
+    scene.background.copy(sharedUniforms.uHorizonFogColor.value);
 
     world.forceRebuild(plane.state.position);
     collectibles.resetCollected();
@@ -1052,8 +1052,8 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
     updateAtmosphereFromWeights(atmosphere, _biomeWeights, 1.0, null);
-    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
-    scene.background.copy(atmosphere.fogColor);
+    syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime, camera.position.y);
+    scene.background.copy(sharedUniforms.uHorizonFogColor.value);
 
     world.forceRebuild(plane.state.position);
     collectibles.setCourseData(activeCourse.rings, activeCourse.thermals);
@@ -1448,6 +1448,8 @@ export function createGame(canvas, uiCallbacks = {}) {
   applyBiomeToWorld(activeBiomeId, false);
   updateCamera(0);
   camera.updateMatrixWorld();
+  syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime, camera.position.y);
+  scene.background.copy(sharedUniforms.uHorizonFogColor.value);
   sky.update(0, plane.state.position, atmosphere, camera.position);
   volumetricClouds.update(0, plane.state.position, atmosphere, camera.position);
   rafId = requestAnimationFrame(frame);

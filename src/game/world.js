@@ -80,7 +80,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uFoamColor;
   uniform vec3 uSpecularColor;
   uniform vec3 uSunDirection;
-  uniform vec3 uFogColor;
+  uniform vec3 uHorizonFogColor;
   uniform float uFogDensity;
   uniform float uHalftoneGlobal;
 
@@ -125,16 +125,16 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float celSpec = smoothstep(0.38, 0.52, spec);
     col = mix(col, uSpecularColor, celSpec * 0.72);
 
-    // Match celMaterial's silky two-stage horizon veil so water melts seamlessly into the sky
+    // Match celMaterial's horizon veil so water melts seamlessly into the sky & terrain vista
     float dist = length(cameraPosition - vWorldPos);
     float horizDist = length(vWorldPos.xz - cameraPosition.xz);
     float expFog = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-    float veil = smoothstep(88.0, 194.0, horizDist);
+    float veil = smoothstep(740.0, 1040.0, horizDist);
     veil = veil * veil * (3.0 - 2.0 * veil);
     float fogFactor = clamp(max(expFog, veil), 0.0, 1.0);
-    col = mix(col, uFogColor, fogFactor);
+    col = mix(col, uHorizonFogColor, fogFactor);
 
-    gl_FragColor = vec4(col, mix(0.91, 1.0, veil));
+    gl_FragColor = vec4(col, mix(0.91, 1.0, fogFactor));
     #include <colorspace_fragment>
   }
 `;
@@ -222,6 +222,141 @@ function createCrystalClusterGeometry() {
   return geo;
 }
 
+// Concentric square-to-circle far-vista terrain skirt rings outside the 3x3 chunk grid
+// Ring 0 matches the exact ±300m boundary & 5m vertex spacing (n=120/side) for zero cracks!
+const SKIRT_RINGS = [
+  { r: (GRID_RADIUS + 0.5) * CHUNK_SIZE, round: 0.0, perSide: (GRID_RADIUS * 2 + 1) * SEGMENTS },
+  { r: 350, round: 0.2, perSide: 60 },
+  { r: 425, round: 0.45, perSide: 60 },
+  { r: 540, round: 0.7, perSide: 30 },
+  { r: 700, round: 0.88, perSide: 30 },
+  { r: 930, round: 0.96, perSide: 30 },
+  { r: 1220, round: 1.0, perSide: 30 },
+];
+
+function createOuterTerrainSkirt(material) {
+  const localXZ = [];
+  const ringStarts = [];
+  const ringCounts = [];
+
+  for (let ri = 0; ri < SKIRT_RINGS.length; ri++) {
+    const { r, round, perSide } = SKIRT_RINGS[ri];
+    ringStarts.push(localXZ.length / 2);
+    ringCounts.push(perSide * 4);
+
+    // Clockwise walk when viewed from +Y: North (-Z), East (+X), South (+Z), West (-X)
+    for (let side = 0; side < 4; side++) {
+      for (let i = 0; i < perSide; i++) {
+        const t = -1 + (2 * i) / perSide;
+        let sx = 0;
+        let sz = 0;
+        if (side === 0) {
+          sx = t;
+          sz = -1;
+        } else if (side === 1) {
+          sx = 1;
+          sz = t;
+        } else if (side === 2) {
+          sx = -t;
+          sz = 1;
+        } else {
+          sx = -1;
+          sz = -t;
+        }
+        const len = Math.hypot(sx, sz) || 1;
+        const cx = sx / len;
+        const cz = sz / len;
+        localXZ.push(
+          r * (sx * (1 - round) + cx * round),
+          r * (sz * (1 - round) + cz * round)
+        );
+      }
+    }
+  }
+
+  const indices = [];
+  for (let ri = 0; ri < SKIRT_RINGS.length - 1; ri++) {
+    const inStart = ringStarts[ri];
+    const inCount = ringCounts[ri];
+    const outStart = ringStarts[ri + 1];
+    const outCount = ringCounts[ri + 1];
+
+    if (inCount === outCount) {
+      for (let k = 0; k < inCount; k++) {
+        const k1 = (k + 1) % inCount;
+        const i0 = inStart + k;
+        const i1 = inStart + k1;
+        const o0 = outStart + k;
+        const o1 = outStart + k1;
+        indices.push(i0, i1, o0, i1, o1, o0);
+      }
+    } else {
+      // Exact 2:1 transition stitch (zero T-junctions, +Y upward winding)
+      for (let k = 0; k < outCount; k++) {
+        const k1 = (k + 1) % outCount;
+        const i0 = inStart + k * 2;
+        const i1 = inStart + k * 2 + 1;
+        const i2 = inStart + ((k * 2 + 2) % inCount);
+        const o0 = outStart + k;
+        const o1 = outStart + k1;
+        indices.push(i0, i1, o0, i1, o1, o0, i1, i2, o1);
+      }
+    }
+  }
+
+  const vertCount = localXZ.length / 2;
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const colors = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  for (let i = 0; i < vertCount; i++) {
+    positions[i * 3] = localXZ[i * 2];
+    positions[i * 3 + 2] = localXZ[i * 2 + 1];
+    normals[i * 3 + 1] = 1;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.frustumCulled = false;
+  return { mesh };
+}
+
+function populateOuterSkirt(skirt, centerCX, centerCZ) {
+  const originX = centerCX * CHUNK_SIZE;
+  const originZ = centerCZ * CHUNK_SIZE;
+  skirt.mesh.position.set(originX, 0, originZ);
+
+  const geo = skirt.mesh.geometry;
+  const posAttr = geo.attributes.position;
+  const normAttr = geo.attributes.normal;
+  const colAttr = geo.attributes.color;
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const wx = originX + posAttr.getX(i);
+    const wz = originZ + posAttr.getZ(i);
+
+    const wy = getTerrainHeight(wx, wz);
+    posAttr.setY(i, wy);
+
+    getTerrainNormal(wx, wz, _normal);
+    normAttr.setXYZ(i, _normal.x, _normal.y, _normal.z);
+
+    getTerrainColor(wx, wy, wz, _normal.y, _color);
+    colAttr.setXYZ(i, _color.r, _color.g, _color.b);
+  }
+
+  posAttr.needsUpdate = true;
+  normAttr.needsUpdate = true;
+  colAttr.needsUpdate = true;
+  geo.computeBoundingSphere();
+}
+
 function createTerrainChunkMesh(material) {
   const geo = new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE, SEGMENTS, SEGMENTS);
   geo.rotateX(-Math.PI / 2);
@@ -291,8 +426,12 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     chunks.push(chunk);
   }
 
-  // 2. Cel-Cartoon Water Plane
-  const waterGeo = new THREE.PlaneGeometry(CHUNK_SIZE * 3.2, CHUNK_SIZE * 3.2, 1, 1);
+  // Seamless low-LOD outer vista terrain skirt extending past the 3x3 chunk grid to 1220m
+  const outerSkirt = createOuterTerrainSkirt(terrainMat);
+  group.add(outerSkirt.mesh);
+
+  // 2. Cel-Cartoon Water Plane (circular far-vista ocean matching the 1220m outer skirt)
+  const waterGeo = new THREE.CircleGeometry(1240, 48);
   waterGeo.rotateX(-Math.PI / 2);
   const waterUniforms = {
     uTime: sharedUniforms.uTime,
@@ -301,7 +440,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     uFoamColor: { value: atmosphere.waterFoam.clone() },
     uSpecularColor: { value: atmosphere.waterSpec.clone() },
     uSunDirection: sharedUniforms.uSunDir,
-    uFogColor: sharedUniforms.uFogColor,
+    uHorizonFogColor: sharedUniforms.uHorizonFogColor,
     uFogDensity: sharedUniforms.uFogDensity,
     uHalftoneGlobal: sharedUniforms.uHalftoneGlobal,
   };
@@ -322,24 +461,27 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   waterMesh.renderOrder = 1;
   group.add(waterMesh);
 
-  // 3. Shared Cel-Halftone Materials for Instanced Props & Landmarks
+  // 3. Shared Cel-Halftone Materials for Instanced Props & Landmarks (dissolve cleanly before chunk edge)
   const trunkMat = createCelMaterial(sharedUniforms, {
     color: '#734b5c',
     rimStrength: 0.18,
     halftoneScale: 5.5,
     halftoneAmount: 0.35,
+    propFade: true,
   });
   const foliageMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
     rimStrength: 0.38,
     halftoneScale: 6.0,
     halftoneAmount: 0.48,
+    propFade: true,
   });
   const wallMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
     rimStrength: 0.25,
     halftoneScale: 6.0,
     halftoneAmount: 0.36,
+    propFade: true,
   });
   const roofMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
@@ -347,6 +489,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     specularStrength: 0.22,
     halftoneScale: 5.5,
     halftoneAmount: 0.45,
+    propFade: true,
   });
   const windowMat = createCelMaterial(sharedUniforms, {
     color: '#ffd23a',
@@ -354,12 +497,14 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     emissiveIntensity: 0.85,
     rimStrength: 0.1,
     halftoneAmount: 0.0,
+    propFade: true,
   });
   const sailMat = createCelMaterial(sharedUniforms, {
     color: '#fffdf6',
     rimStrength: 0.35,
     halftoneScale: 6.0,
     halftoneAmount: 0.3,
+    propFade: true,
   });
   const toriiMat = createCelMaterial(sharedUniforms, {
     color: '#ff3b77',
@@ -367,12 +512,14 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     specularStrength: 0.28,
     halftoneScale: 5.5,
     halftoneAmount: 0.42,
+    propFade: true,
   });
   const lighthouseStripeMat = createCelMaterial(sharedUniforms, {
     color: '#ff4f6d',
     rimStrength: 0.42,
     halftoneScale: 6.0,
     halftoneAmount: 0.35,
+    propFade: true,
   });
   const beaconMat = createCelMaterial(sharedUniforms, {
     color: '#ffd23a',
@@ -380,6 +527,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     emissiveIntensity: 1.4,
     rimStrength: 0.4,
     halftoneAmount: 0.0,
+    propFade: true,
   });
   const crystalMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
@@ -389,12 +537,14 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     specularStrength: 0.65,
     halftoneScale: 5.0,
     halftoneAmount: 0.38,
+    propFade: true,
   });
   const stoneMat = createCelMaterial(sharedUniforms, {
     color: '#a8b5d6',
     rimStrength: 0.24,
     halftoneScale: 6.5,
     halftoneAmount: 0.42,
+    propFade: true,
   });
   const flowerMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
@@ -402,6 +552,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     emissiveIntensity: 0.14,
     rimStrength: 0.3,
     halftoneAmount: 0.0,
+    propFade: true,
   });
 
   // Geometries
@@ -821,6 +972,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       populateChunkGeometry(freeChunks[i], missingCoords[i].cx, missingCoords[i].cz);
     }
 
+    populateOuterSkirt(outerSkirt, cx, cz);
     rebuildPropsForGrid(cx, cz);
   }
 
@@ -862,6 +1014,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
 
   function dispose() {
     chunks.forEach((c) => c.mesh.geometry.dispose());
+    outerSkirt.mesh.geometry.dispose();
     terrainMat.dispose();
     waterGeo.dispose();
     waterMat.dispose();
