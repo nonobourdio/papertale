@@ -26,6 +26,9 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
   uniform float uSpeedLines;
   uniform float uGrainAmount;
   uniform float uHalftoneOverlay;
+  uniform float uCloudImmersion;
+  uniform vec3 uCloudMistColor;
+  uniform float uComicEnabled;
 
   varying vec2 vUv;
 
@@ -54,6 +57,19 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
     vec2 texel = 1.0 / uResolution;
     vec2 centered = vUv - 0.5;
     float radialDist = length(centered);
+    vec4 centerSample = texture2D(tColor, vUv);
+
+    if (uComicEnabled < 0.5) {
+      vec3 plainCol = centerSample.rgb;
+      if (uCloudImmersion > 0.005) {
+        vec3 mistCol = toSrgb(uCloudMistColor);
+        float mistMask = uCloudImmersion * mix(0.18, 0.42, smoothstep(0.10, 0.86, radialDist));
+        plainCol = mix(plainCol, mistCol, mistMask);
+      }
+      gl_FragColor = vec4(plainCol, 1.0);
+      return;
+    }
+
     vec3 inkCol = toSrgb(uOutlineColor);
     vec3 cyanCol = toSrgb(uRimCyan);
     vec3 pinkCol = toSrgb(uRimPink);
@@ -61,25 +77,40 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
     // 1. Chromatic risograph/anaglyph registration shift (stronger at edges & during boosts/events)
     vec2 chromaDir = centered * (0.0022 + uChromaticAmount * 0.011);
     float r = texture2D(tColor, vUv + chromaDir).r;
-    float g = texture2D(tColor, vUv).g;
+    float g = centerSample.g;
     float b = texture2D(tColor, vUv - chromaDir).b;
     vec3 col = vec3(r, g, b);
 
     // 2. Fast 3-Tap Depth Silhouette Ink Outlines (fades smoothly before horizon mist!)
     if (uOutlineStrength > 0.01) {
-      float dC = readLinearDepth(vUv);
+      // Snap to exact texel center so LinearFilter tColor.a and NearestFilter tDepth align 1:1
+      vec2 snapUv = (floor(gl_FragCoord.xy) + 0.5) * texel;
+      float dC = readLinearDepth(snapUv);
       if (dC < 165.0) {
-        float dR = readLinearDepth(vUv + vec2(texel.x, 0.0));
-        float dU = readLinearDepth(vUv + vec2(0.0, texel.y));
+        float dR = readLinearDepth(snapUv + vec2(texel.x, 0.0));
+        float dU = readLinearDepth(snapUv + vec2(0.0, texel.y));
 
         float depthScale = max(dC * 0.055, 0.58);
-        float dEdge = length(vec2(dR - dC, dU - dC)) / depthScale;
-        float depthLine = smoothstep(0.38, 0.88, dEdge);
+        float diffR = dR - dC;
+        float diffU = dU - dC;
 
-        float distFade = 1.0 - smoothstep(52.0, 152.0, dC);
-        distFade = distFade * distFade;
-        float inkMask = clamp(depthLine * distFade * uOutlineStrength, 0.0, 0.86);
-        col = mix(col, inkCol, inkMask);
+        if (abs(diffR) + abs(diffU) > depthScale * 0.35) {
+          // Binary edge ownership: the closer surface controls whether an ink outline is drawn
+          // (clouds write alpha=0 -> step(0.5, a) == 0.0 strictly, eliminating even sub-LSB outline leaks)
+          float aC = texture2D(tColor, snapUv).a;
+          float aR = texture2D(tColor, snapUv + vec2(texel.x, 0.0)).a;
+          float aU = texture2D(tColor, snapUv + vec2(0.0, texel.y)).a;
+          float ownerR = step(0.5, dR < dC ? aR : aC);
+          float ownerU = step(0.5, dU < dC ? aU : aC);
+
+          float dEdge = length(vec2(diffR * ownerR, diffU * ownerU)) / depthScale;
+          float depthLine = smoothstep(0.38, 0.88, dEdge);
+
+          float distFade = 1.0 - smoothstep(52.0, 152.0, dC);
+          distFade = distFade * distFade;
+          float inkMask = clamp(depthLine * distFade * uOutlineStrength, 0.0, 0.86);
+          col = mix(col, inkCol, inkMask);
+        }
       }
     }
 
@@ -114,7 +145,15 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, streakColor, clamp(streak * 0.82, 0.0, 0.85));
     }
 
-    // 5. Punchy Comic Pop Saturation + Subtle Print Grain
+    // 5. Soft Volumetric Cloud-Immersion Mist when flying directly inside a towering cloud
+    //    Lighter in screen center so the paper plane, trails & nearby cloud ridges stay clear!
+    if (uCloudImmersion > 0.005) {
+      vec3 mistCol = toSrgb(uCloudMistColor);
+      float mistMask = uCloudImmersion * mix(0.22, 0.50, smoothstep(0.10, 0.86, radialDist));
+      col = mix(col, mistCol, mistMask);
+    }
+
+    // 6. Punchy Comic Pop Saturation + Subtle Print Grain
     float gray = luma(col);
     col = mix(vec3(gray), col, 1.09);
 
@@ -137,7 +176,7 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
  * then composites crisp ink outlines, chromatic print offset, comic halftone shadow kiss,
  * dynamic anime speed-lines, and subtle risograph paper grain in one fast fullscreen pass.
  */
-export function createPostProcessor(renderer, camera, sharedUniforms) {
+export function createPostProcessor(renderer, camera, sharedUniforms, volumetricClouds = null) {
   const size = new THREE.Vector2();
   renderer.getDrawingBufferSize(size);
 
@@ -184,6 +223,9 @@ export function createPostProcessor(renderer, camera, sharedUniforms) {
     uSpeedLines: { value: 0.0 },
     uGrainAmount: { value: 0.042 },
     uHalftoneOverlay: { value: 0.85 },
+    uCloudImmersion: { value: 0.0 },
+    uCloudMistColor: { value: new THREE.Color('#fffdf6') },
+    uComicEnabled: { value: 1.0 },
   };
 
   const fsMat = new THREE.ShaderMaterial({
@@ -208,26 +250,48 @@ export function createPostProcessor(renderer, camera, sharedUniforms) {
     const h = Math.max(1, Math.floor(size.y));
     renderTarget.setSize(w, h);
     postUniforms.uResolution.value.set(w, h);
+    if (volumetricClouds) {
+      volumetricClouds.resize(w, h);
+    }
   }
 
   function render(scene, activeCamera, effects = {}) {
-    if (!enabled) {
-      renderer.setRenderTarget(null);
-      renderer.render(scene, activeCamera);
-      return;
-    }
-
     postUniforms.uCameraNear.value = activeCamera.near;
     postUniforms.uCameraFar.value = activeCamera.far;
     postUniforms.uChromaticAmount.value = effects.chromatic ?? 0.14;
     postUniforms.uSpeedLines.value = effects.speedLines ?? 0.0;
     postUniforms.uOutlineStrength.value = effects.outlineStrength ?? 0.92;
     postUniforms.uHalftoneOverlay.value = effects.halftoneOverlay ?? 0.85;
+    postUniforms.uCloudImmersion.value = effects.cloudImmersion ?? 0.0;
+    postUniforms.uComicEnabled.value = enabled ? 1.0 : 0.0;
+    if (effects.cloudMistColor) {
+      postUniforms.uCloudMistColor.value.copy(effects.cloudMistColor);
+    }
 
+    // Pass 1: Base World (Layer 0: sky dome, terrain, water, trees, cottages, gold rings, paper plane)
+    activeCamera.layers.set(0);
     renderer.setRenderTarget(renderTarget);
     renderer.clear();
     renderer.render(scene, activeCamera);
 
+    // Pass 2 & 3: Half-Res Volumetric Cumulonimbus Raymarch + Depth-Aware Composite & Depth Injection
+    if (volumetricClouds) {
+      volumetricClouds.renderIntoSceneRT(renderTarget, activeCamera);
+    }
+
+    // Pass 4: Transparent Sky FX (Layer 1: thermals, ring halos, particles, portals, beacons, trails)
+    // Temporarily null out scene.background so WebGLBackground doesn't force-clear color & depth!
+    const prevAutoClear = renderer.autoClear;
+    const prevBackground = scene.background;
+    renderer.autoClear = false;
+    scene.background = null;
+    activeCamera.layers.set(1);
+    renderer.render(scene, activeCamera);
+    activeCamera.layers.set(0);
+    scene.background = prevBackground;
+    renderer.autoClear = prevAutoClear;
+
+    // Pass 5: Final Comic Post-Process (or clean direct RGB blit when Comic Shaders are OFF)
     renderer.setRenderTarget(null);
     renderer.render(fsScene, fsCamera);
   }

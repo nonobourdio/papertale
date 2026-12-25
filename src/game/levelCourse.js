@@ -229,9 +229,15 @@ export function createLevelCourseVisuals(scene, sharedUniforms) {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
   const portalMesh = new THREE.Mesh(portalGeo, portalMat);
-  portalMesh.renderOrder = 3;
+  portalMesh.renderOrder = 5;
+  portalMesh.layers.set(1);
   gateGroup.add(portalMesh);
 
   // Tall Translucent Sky Beacon rising up from the Finish Gate so it's readable from afar
@@ -248,9 +254,15 @@ export function createLevelCourseVisuals(scene, sharedUniforms) {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
   const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
-  beaconMesh.renderOrder = 2;
+  beaconMesh.renderOrder = 4;
+  beaconMesh.layers.set(1);
   beaconMesh.frustumCulled = false;
   gateGroup.add(beaconMesh);
 

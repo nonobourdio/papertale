@@ -3,11 +3,8 @@ import '@fontsource/manrope/800.css';
 import '@fontsource/ibm-plex-mono/700.css';
 import './style.css';
 import { createGame } from './game/game.js';
-import {
-  getLevelRecord,
-  getUpgradeCost,
-  isLevelUnlocked,
-} from './game/progression.js';
+import { getUpgradeCost } from './game/progression.js';
+import { createCampaignMap } from './ui/campaignMap.js';
 
 const canvas = document.getElementById('game-canvas');
 
@@ -79,17 +76,8 @@ const openShopBtn = document.getElementById('open-shop-btn');
 const homeShopDot = document.getElementById('home-shop-dot');
 const homePlanePill = document.getElementById('home-plane-pill');
 
-// Campaign Level Select Modal
+// Fullscreen Campaign Map Overlay
 const levelsOverlay = document.getElementById('levels-overlay');
-const closeLevelsBtn = document.getElementById('close-levels-btn');
-const previewUnlockBtn = document.getElementById('preview-unlock-btn');
-const modalStarsCount = document.getElementById('modal-stars-count');
-const levelsTabs = document.querySelectorAll('.levels-tab[data-levels-tab]');
-const levelsPanelList = document.getElementById('levels-panel-list');
-const levelsPanelEndless = document.getElementById('levels-panel-endless');
-const levelsChapterDesc = document.getElementById('levels-chapter-desc');
-const levelsModalGrid = document.getElementById('levels-modal-grid');
-const endlessBiomeGrid = document.getElementById('endless-biome-grid');
 
 // Shop Modal
 const shopOverlay = document.getElementById('shop-overlay');
@@ -103,10 +91,7 @@ const shopPlanesGrid = document.getElementById('shop-planes-grid');
 
 // Victory Modal
 const victoryOverlay = document.getElementById('victory-overlay');
-const victoryLevelBadge = document.getElementById('victory-level-badge');
-const victoryFirstClear = document.getElementById('victory-first-clear');
 const victoryStarsRow = document.getElementById('victory-stars-row');
-const victoryUnlockBanner = document.getElementById('victory-unlock-banner');
 const victoryAdBtn = document.getElementById('victory-ad-btn');
 const victoryAdLabel = document.getElementById('victory-ad-label');
 const victoryNextBtn = document.getElementById('victory-next-btn');
@@ -153,20 +138,6 @@ const restartBtn = document.getElementById('restart-btn');
 const isTouchDevice =
   window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 
-const BIOME_COLORS = {
-  cobalt: '#1a6dff',
-  sakura: '#ff4fa6',
-  mint: '#00bfa6',
-  starlight: '#7c3ec9',
-};
-
-const BIOME_SHORT = {
-  cobalt: 'COBALT',
-  sakura: 'SAKURA',
-  mint: 'MINT',
-  starlight: 'STARLIGHT',
-};
-
 let scorePopTimer = null;
 let speechTimer = null;
 let wipeTimer = null;
@@ -174,15 +145,9 @@ let adSimTimer = null;
 let activeShopTab = 'upgrades';
 let shopReturnTarget = 'home'; // 'home' | 'dead' | 'victory'
 let levelsReturnTarget = 'home'; // 'home' | 'dead' | 'victory' | 'paused'
-let activeLevelsModalTab = 'intro';
 
 function formatMeters(m) {
   return `${Math.max(0, Math.floor(m)).toLocaleString('en-US')}m`;
-}
-
-function formatStarString(stars) {
-  const n = Math.max(0, Math.min(3, stars || 0));
-  return '★'.repeat(n) + '☆'.repeat(3 - n);
 }
 
 function triggerComicWipe(label) {
@@ -307,142 +272,56 @@ function buildPlanePreviewSvg(plane) {
 }
 
 // =========================================================================
-// CAMPAIGN LEVEL SELECT MODAL (ALL 15 LEVELS + PREVIEW UNLOCK + FREE FLIGHT)
+// FULLSCREEN CAMPAIGN MAP OVERLAY (BIOME-ILLUSTRATED SCROLLABLE ATLAS)
 // =========================================================================
 
-function renderEndlessBiomes(progress) {
-  const biomes = game.getBiomeList();
-  endlessBiomeGrid.innerHTML = '';
-
-  biomes.forEach((b) => {
-    const unlocked = progress.unlockedBiomes.includes(b.id) || progress.unlockAllPreview;
-    const active = progress.playMode === 'endless' && progress.selectedBiome === b.id;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `biome-card${active ? ' active' : ''}${unlocked ? '' : ' is-locked'}`;
-    btn.dataset.biome = b.id;
-
-    const statusHtml = unlocked
-      ? `<span class="biome-card-status">${active ? 'ACTIVE' : 'FLY FREE'}</span>`
-      : `<span class="biome-card-status">UNLOCK VIA CAMPAIGN</span>`;
-
-    btn.innerHTML = `
-      <div class="biome-card-top">
-        <span class="biome-card-num">${b.code}</span>
-        <span class="biome-coin-badge">+${b.coinValue} COIN${b.coinValue > 1 ? 'S' : ''}</span>
-      </div>
-      <div class="biome-card-name">${b.name}</div>
-      <div class="biome-card-meta">${statusHtml}</div>
-    `;
-
-    btn.addEventListener('click', () => {
-      if (!unlocked) {
-        game.playUiPop();
-        showTextBubble(
-          'BIOME LOCKED',
-          `Progress in the Campaign levels (or enable UNLOCK ALL) to fly freely in ${b.name}!`,
-          4000
-        );
-        return;
-      }
-      game.selectBiome(b.id);
-      closeLevelsModal(false);
-      triggerComicWipe(`FREE FLIGHT · ${b.name.toUpperCase()}`);
-      game.startEndless();
-    });
-
-    endlessBiomeGrid.appendChild(btn);
-  });
-}
-
-function renderLevelsModal(progress) {
-  modalStarsCount.textContent = `${progress.totalStars} / ${progress.maxStars}`;
-  previewUnlockBtn.classList.toggle('is-active', Boolean(progress.unlockAllPreview));
-  previewUnlockBtn.textContent = progress.unlockAllPreview ? 'UNLOCK ALL: ON' : 'UNLOCK ALL';
-
-  levelsTabs.forEach((t) => {
-    t.classList.toggle('active', t.dataset.levelsTab === activeLevelsModalTab);
-  });
-
-  const isEndlessTab = activeLevelsModalTab === 'endless';
-  levelsPanelList.classList.toggle('hidden', isEndlessTab);
-  levelsPanelEndless.classList.toggle('hidden', !isEndlessTab);
-
-  if (isEndlessTab) {
-    renderEndlessBiomes(progress);
-    return;
-  }
-
-  const chapter = game.getChapterList().find((c) => c.id === activeLevelsModalTab);
-  levelsChapterDesc.textContent = chapter ? chapter.subtitle : '';
-
-  const levels = game.getLevelList().filter((l) => l.chapter === activeLevelsModalTab);
-  levelsModalGrid.innerHTML = '';
-
-  levels.forEach((lvl) => {
-    const unlocked = isLevelUnlocked(progress, lvl);
-    const rec = getLevelRecord(progress, lvl.id);
-    const selected = progress.playMode === 'level' && progress.selectedLevelId === lvl.id;
-    const swatch = BIOME_COLORS[lvl.biome] || '#1a6dff';
-    const biomeLabel = BIOME_SHORT[lvl.biome] || 'COBALT';
-
-    const row = document.createElement('div');
-    row.className = `level-row-card${selected ? ' is-selected' : ''}${rec.completed ? ' is-completed' : ''}${unlocked ? '' : ' is-locked'}`;
-
-    const bestMeta = rec.completed
-      ? `BEST ${rec.bestRings}/${lvl.rings.length} RINGS`
-      : `${lvl.rings.length} RINGS · +${lvl.clearReward} CLEAR BONUS`;
-
-    row.innerHTML = `
-      <span class="level-row-num">${lvl.code}</span>
-      <div class="level-row-body">
-        <div class="level-row-head">
-          <span class="level-row-title">${lvl.name}</span>
-          <span class="level-row-tag">${lvl.mechanicTag}</span>
-          <span class="level-biome-dot">
-            <span class="level-biome-swatch" style="background:${swatch}"></span>
-            ${biomeLabel}
-          </span>
-        </div>
-        <p class="level-row-sub">${lvl.subtitle}</p>
-        <div class="level-row-meta">
-          <span class="mini-stars">${formatStarString(rec.stars)}</span>
-          <span>${bestMeta}</span>
-        </div>
-      </div>
-      <div class="level-row-actions">
-        <button type="button" class="shop-buy-btn${rec.completed ? ' is-equip' : ''}" ${unlocked ? '' : 'disabled'}>
-          ${unlocked ? 'FLY' : `CLEAR ${String(lvl.number - 1).padStart(2, '0')}`}
-        </button>
-      </div>
-    `;
-
-    const playBtn = row.querySelector('button');
-    playBtn.addEventListener('click', () => {
-      if (!unlocked) return;
-      closeLevelsModal(false);
-      launchSpecificLevel(lvl.id);
-    });
-
-    levelsModalGrid.appendChild(row);
-  });
-}
+const campaignMap = createCampaignMap({
+  getLevels: () => game.getLevelList(),
+  getChapters: () => game.getChapterList(),
+  getBiomes: () => game.getBiomeList(),
+  getProgress: () => game.getProgress(),
+  onSelectLevel: (levelId) => {
+    game.selectLevel(levelId);
+  },
+  onLaunchLevel: (levelId) => {
+    closeLevelsModal(false);
+    launchSpecificLevel(levelId);
+  },
+  onLaunchEndlessBiome: (biomeId) => {
+    const b = game.getBiomeList().find((item) => item.id === biomeId);
+    game.selectBiome(biomeId);
+    closeLevelsModal(false);
+    triggerComicWipe(`FREE FLIGHT · ${(b ? b.name : biomeId).toUpperCase()}`);
+    game.startEndless();
+  },
+  onToggleUnlockAll: () => {
+    const unlockedAll = game.toggleUnlockAllPreview();
+    const total = game.getLevelList().length;
+    showTextBubble(
+      unlockedAll ? 'PREVIEW UNLOCK ON' : 'CAMPAIGN LOCKS RESTORED',
+      unlockedAll
+        ? `All ${total} levels unlocked for level design testing & preview!`
+        : 'Sequential level progression restored.',
+      3200
+    );
+  },
+  onClose: () => closeLevelsModal(true),
+  onPlayUiPop: () => game.playUiPop(),
+  onNotify: (tag, msg) => showTextBubble(tag, msg, 4000),
+});
 
 function openLevelsModal(from = 'home') {
   levelsReturnTarget = from;
-  const activeLvl = game.getActiveLevel();
-  activeLevelsModalTab = game.getProgress().playMode === 'endless' ? 'endless' : activeLvl.chapter;
-  renderLevelsModal(game.getProgress());
   game.playUiPop();
   if (from === 'dead') deathOverlay.classList.add('hidden');
   if (from === 'victory') victoryOverlay.classList.add('hidden');
   if (from === 'paused') pauseOverlay.classList.add('hidden');
-  levelsOverlay.classList.remove('hidden');
+  campaignMap.open(game.getProgress(), game.getActiveLevel());
 }
 
 function closeLevelsModal(restoreOverlay = true) {
   game.playUiPop();
-  levelsOverlay.classList.add('hidden');
+  campaignMap.hide();
   if (!restoreOverlay) return;
   if (levelsReturnTarget === 'dead' && game.getMode() === 'dead') {
     deathOverlay.classList.remove('hidden');
@@ -610,10 +489,6 @@ function renderTutorialChecklist(steps) {
 
 function renderVictoryScreen(summary) {
   clearTimeout(adSimTimer);
-  const lvl = summary.level;
-
-  victoryLevelBadge.textContent = `LVL ${lvl.code} · ${lvl.name.toUpperCase()}`;
-  victoryFirstClear.classList.toggle('hidden', !summary.isFirstClear);
 
   // Animate 1–3 stars
   const starEls = victoryStarsRow.querySelectorAll('.victory-star');
@@ -624,13 +499,6 @@ function renderVictoryScreen(summary) {
       el.classList.add('is-earned');
     }
   });
-
-  if (summary.unlockedNextLevel) {
-    victoryUnlockBanner.textContent = `UNLOCKED LVL ${summary.unlockedNextLevel.code}: ${summary.unlockedNextLevel.name.toUpperCase()}!`;
-    victoryUnlockBanner.classList.remove('hidden');
-  } else {
-    victoryUnlockBanner.classList.add('hidden');
-  }
 
   victoryShopDot.classList.toggle('hidden', !summary.canAffordShop);
 
@@ -737,9 +605,7 @@ function syncProgressUI(progress) {
   if (!shopOverlay.classList.contains('hidden')) {
     renderShop(progress);
   }
-  if (!levelsOverlay.classList.contains('hidden')) {
-    renderLevelsModal(progress);
-  }
+  campaignMap.syncProgress(progress);
 }
 
 function syncHeaderTag(data) {
@@ -783,7 +649,7 @@ function syncModeUI(mode) {
     }, 380);
     hideTextBubble();
     shopOverlay.classList.add('hidden');
-    levelsOverlay.classList.add('hidden');
+    campaignMap.hide();
     deathOverlay.classList.add('hidden');
     victoryOverlay.classList.add('hidden');
     pauseOverlay.classList.add('hidden');
@@ -809,7 +675,7 @@ function syncModeUI(mode) {
     homeOverlay.classList.add('hidden');
     pauseOverlay.classList.add('hidden');
     shopOverlay.classList.add('hidden');
-    levelsOverlay.classList.add('hidden');
+    campaignMap.hide();
     victoryOverlay.classList.add('hidden');
     tutorialCard.classList.add('hidden');
     hideWaypointIndicator();
@@ -824,7 +690,7 @@ function syncModeUI(mode) {
     homeOverlay.classList.add('hidden');
     pauseOverlay.classList.add('hidden');
     shopOverlay.classList.add('hidden');
-    levelsOverlay.classList.add('hidden');
+    campaignMap.hide();
     deathOverlay.classList.add('hidden');
     tutorialCard.classList.add('hidden');
     hideWaypointIndicator();
@@ -1000,6 +866,14 @@ const game = createGame(canvas, {
     showTextBubble('NEW RECORD!', `Passed your best flight at ${formatMeters(meters)} — keep gliding!`, 3600);
   },
 
+  onAboveCloudsDiscovered() {
+    showTextBubble(
+      'ABOVE THE CLOUDS!',
+      'Welcome to the Cloud Sea — surf the sunlit swells and climb the towering sky peaks!',
+      4400
+    );
+  },
+
   onLevelComplete(summary) {
     renderVictoryScreen(summary);
   },
@@ -1069,13 +943,7 @@ toggleComic.checked = initialPrefs.comicShaders;
 toggleHalftone.checked = initialPrefs.halftone;
 toggleInvert.checked = initialPrefs.invertPitch;
 toggleQuality.checked = initialPrefs.quality === 'crisp';
-
-// Unlock cozy Home screen music cleanly on the first browser gesture
-const unlockAudioOnce = () => {
-  game.ensureAudioStarted();
-};
-window.addEventListener('pointerdown', unlockAudioOnce, { once: true, passive: true });
-window.addEventListener('keydown', unlockAudioOnce, { once: true, passive: true });
+syncSoundIcons(game.isMuted());
 
 syncProgressUI(game.getProgress());
 syncModeUI(game.getMode());
@@ -1133,31 +1001,6 @@ homeStarsBtn.addEventListener('click', () => {
 openLevelsBtn.addEventListener('click', () => openLevelsModal('home'));
 openShopBtn.addEventListener('click', () => openShop('upgrades', 'home'));
 homePlanePill.addEventListener('click', () => openShop('planes', 'home'));
-
-// Level Select Modal events
-closeLevelsBtn.addEventListener('click', () => closeLevelsModal(true));
-levelsOverlay.addEventListener('click', (e) => {
-  if (e.target === levelsOverlay) closeLevelsModal(true);
-});
-
-previewUnlockBtn.addEventListener('click', () => {
-  const unlockedAll = game.toggleUnlockAllPreview();
-  showTextBubble(
-    unlockedAll ? 'PREVIEW UNLOCK ON' : 'CAMPAIGN LOCKS RESTORED',
-    unlockedAll
-      ? 'All 15 levels unlocked for level design testing & preview!'
-      : 'Sequential level progression restored.',
-    3200
-  );
-});
-
-levelsTabs.forEach((tab) => {
-  tab.addEventListener('click', () => {
-    game.playUiPop();
-    activeLevelsModalTab = tab.dataset.levelsTab;
-    renderLevelsModal(game.getProgress());
-  });
-});
 
 // Shop Modal events
 closeShopBtn.addEventListener('click', closeShop);
@@ -1329,7 +1172,7 @@ window.addEventListener('keydown', (e) => {
       closeShop();
       return;
     }
-    if (!levelsOverlay.classList.contains('hidden')) {
+    if (campaignMap.isOpen()) {
       closeLevelsModal(true);
       return;
     }
@@ -1338,6 +1181,10 @@ window.addEventListener('keydown', (e) => {
       game.resumeGame();
     }
     return;
+  }
+
+  if (campaignMap.isOpen()) {
+    if (campaignMap.handleKeyDown(e)) return;
   }
 
   if (e.code === 'KeyP') {

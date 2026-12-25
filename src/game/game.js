@@ -39,6 +39,7 @@ import {
 import { createSharedCelUniforms, syncSharedCelUniforms } from './shaders/celMaterial.js';
 import { createPostProcessor } from './postprocess.js';
 import { createSkySystem, sampleCloudAltitude } from './sky.js';
+import { createVolumetricCloudSystem } from './volumetricClouds.js';
 import { createWorld } from './world.js';
 import { createPaperPlane } from './plane.js';
 import { createCollectiblesSystem } from './collectibles.js';
@@ -124,8 +125,8 @@ export function createGame(canvas, uiCallbacks = {}) {
   const camera = new THREE.PerspectiveCamera(
     55,
     window.innerWidth / window.innerHeight,
-    0.5,
-    680
+    0.6,
+    1500
   );
 
   // 2. Live Biome Atmosphere & Shared Cel Shader Uniforms
@@ -134,15 +135,17 @@ export function createGame(canvas, uiCallbacks = {}) {
   sharedUniforms.uHalftoneGlobal.value = prefs.halftone ? 1.0 : 0.0;
   scene.background = atmosphere.fogColor.clone();
 
-  // 3. Single-Pass Comic Post-Processor
-  const postProcess = createPostProcessor(renderer, camera, sharedUniforms);
-  postProcess.setEnabled(prefs.comicShaders);
-
   // Detect software rasterizers (e.g. SwiftShader/llvmpipe) to keep rendering smooth
   const gl = renderer.getContext();
   const dbgExt = gl.getExtension('WEBGL_debug_renderer_info');
   const gpuName = dbgExt ? String(gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) || '') : '';
   const isSoftwareGpu = /swiftshader|llvmpipe|software|mesa offscreen/i.test(gpuName);
+
+  // 3. Half-Res 3D Volumetric Cloud System + Comic Post-Processor
+  const volumetricClouds = createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms, isSoftwareGpu);
+  const postProcess = createPostProcessor(renderer, camera, sharedUniforms, volumetricClouds);
+  postProcess.setEnabled(prefs.comicShaders);
+  sharedUniforms.uCloudAlpha.value = prefs.comicShaders ? 0.0 : 1.0;
 
   function applyQuality() {
     const maxDpr = isSoftwareGpu ? 0.85 : prefs.quality === 'crisp' ? 1.5 : 1.0;
@@ -191,6 +194,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   let runCrashSurface = 'ground';
   let adDoubled = false;
   let runBestNotified = false;
+  let runCloudSeaNotified = false;
   let initialBestBeforeRun = progress.bestMeters;
 
   // Per-level runtime state
@@ -754,11 +758,14 @@ export function createGame(canvas, uiCallbacks = {}) {
   }
 
   function renderPausedFrame() {
+    const cf = volumetricClouds.getCloudFieldState();
     postProcess.render(scene, camera, {
       chromatic: 0.14,
       speedLines: 0.0,
       outlineStrength: 0.92,
       halftoneOverlay: prefs.halftone ? 0.85 : 0.0,
+      cloudImmersion: cf.immersion,
+      cloudMistColor: cf.mistColor,
     });
     pausedNeedsRender = false;
   }
@@ -811,8 +818,9 @@ export function createGame(canvas, uiCallbacks = {}) {
       effectiveCatchRadius
     );
 
-    // 2. Paper Plane physics & crash detection
-    plane.update(dt, input, mode, thermalStrength);
+    // 2. Paper Plane physics & crash detection (includes buoyant convective lift inside/along tall clouds!)
+    const prevCloudField = volumetricClouds.getCloudFieldState();
+    plane.update(dt, input, mode, thermalStrength, prevCloudField.lift);
 
     let nextCourseRing = null;
 
@@ -913,6 +921,15 @@ export function createGame(canvas, uiCallbacks = {}) {
         }
       }
 
+      if (!runCloudSeaNotified && plane.state.position.y > 106) {
+        runCloudSeaNotified = true;
+        audio.playBiomeChord();
+        chromaticPulse = Math.max(chromaticPulse, 0.45);
+        if (uiCallbacks.onAboveCloudsDiscovered) {
+          uiCallbacks.onAboveCloudsDiscovered();
+        }
+      }
+
       if (plane.state.crashed && mode === 'playing') {
         handlePlayerFail();
       }
@@ -939,11 +956,12 @@ export function createGame(canvas, uiCallbacks = {}) {
     syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime);
     scene.background.copy(atmosphere.fogColor);
 
-    // 4. Update Sky, World, Camera, Waypoint Projection & Multi-Track Procedural Audio
-    sky.update(dt, plane.state.position, atmosphere);
-    world.update(elapsedTime, plane.state.position, atmosphere);
+    // 4. Update Camera, Sky, Volumetric Clouds, World, Waypoint Projection & Multi-Track Audio
     updateCamera(dt);
     camera.updateMatrixWorld();
+    sky.update(dt, plane.state.position, atmosphere, camera.position);
+    const cloudField = volumetricClouds.update(dt, plane.state.position, atmosphere, camera.position);
+    world.update(elapsedTime, plane.state.position, atmosphere);
     updateWaypointHud(nextCourseRing);
 
     sampleCloudAltitude(plane.state.position.y, _cloudState);
@@ -984,6 +1002,8 @@ export function createGame(canvas, uiCallbacks = {}) {
       speedLines: speedLinesSmooth,
       outlineStrength: 0.92,
       halftoneOverlay: prefs.halftone ? 0.85 : 0.0,
+      cloudImmersion: cloudField.immersion,
+      cloudMistColor: cloudField.mistColor,
     });
 
     if (uiCallbacks.onWaypointUpdate) {
@@ -1057,6 +1077,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     runCrashSurface = 'ground';
     adDoubled = false;
     runBestNotified = false;
+    runCloudSeaNotified = false;
     initialBestBeforeRun = progress.bestMeters;
 
     levelCourseDist = 0;
@@ -1388,6 +1409,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   function setComicShaders(val) {
     prefs.comicShaders = Boolean(val);
     postProcess.setEnabled(prefs.comicShaders);
+    sharedUniforms.uCloudAlpha.value = prefs.comicShaders ? 0.0 : 1.0;
     pausedNeedsRender = true;
     savePrefs(prefs);
   }
@@ -1424,7 +1446,10 @@ export function createGame(canvas, uiCallbacks = {}) {
 
   // Initial synchronous frame-0 setup so frame 1 is fully built
   applyBiomeToWorld(activeBiomeId, false);
-  sky.update(0, plane.state.position, atmosphere);
+  updateCamera(0);
+  camera.updateMatrixWorld();
+  sky.update(0, plane.state.position, atmosphere, camera.position);
+  volumetricClouds.update(0, plane.state.position, atmosphere, camera.position);
   rafId = requestAnimationFrame(frame);
 
   function dispose() {
@@ -1440,6 +1465,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     plane.dispose();
     world.dispose();
     sky.dispose();
+    volumetricClouds.dispose();
     postProcess.dispose();
     renderer.dispose();
   }

@@ -17,6 +17,7 @@ export function createSharedCelUniforms(atmosphere) {
     uOutlineColor: { value: atmosphere.outlineColor.clone() },
     uTime: { value: 0 },
     uHalftoneGlobal: { value: 1.0 },
+    uCloudAlpha: { value: 0.0 },
   };
 }
 

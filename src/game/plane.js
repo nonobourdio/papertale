@@ -421,11 +421,17 @@ function createWindRibbon(scene) {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
-  mesh.renderOrder = 3;
+  mesh.renderOrder = 5;
+  mesh.layers.set(1);
   scene.add(mesh);
 
   const centerHistory = new Float32Array(TRAIL_POINTS * 3);
@@ -562,12 +568,18 @@ function createBarrelRollVortex(scene) {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.visible = false;
   mesh.frustumCulled = false;
-  mesh.renderOrder = 4;
+  mesh.renderOrder = 6;
+  mesh.layers.set(1);
   scene.add(mesh);
 
   const driftDir = new THREE.Vector3();
@@ -894,7 +906,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     state.speed = Math.min(flightStats.maxSpeed, Math.max(state.speed + flightStats.ringSurgeSpeed, flightStats.cruiseSpeed + 4));
   }
 
-  function update(dt, input, mode, thermalStrength = 0) {
+  function update(dt, input, mode, thermalStrength = 0, cloudLift = 0) {
     state.elapsed += dt;
     state.inThermal = thermalStrength > 0.01;
     if (state.surgeTimer > 0) state.surgeTimer = Math.max(0, state.surgeTimer - dt);
@@ -1011,7 +1023,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     if (mode === 'playing' && state.speed < stallSpeed && state.pitch > 0.1) {
       state.pitch -= (stallSpeed - state.speed) * 0.24 * dt;
     }
-    state.pitch = THREE.MathUtils.clamp(state.pitch, -0.72, 0.54);
+    state.pitch = THREE.MathUtils.clamp(state.pitch, -0.76, 0.68);
 
     // Breeze boost tank (upgradeable capacity & regen) with empty lockout until button release
     if (mode !== 'playing' || !boostCmd) {
@@ -1036,7 +1048,8 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       const regen =
         flightStats.boostRegenRate +
         (state.isSkimming ? 0.22 : 0) +
-        (state.inThermal ? 0.42 : 0);
+        (state.inThermal ? 0.42 : 0) +
+        cloudLift * 0.24;
       state.breeze = Math.min(1.0, state.breeze + regen * dt);
     }
 
@@ -1066,7 +1079,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
         state.pitch -= (stallSpeed - state.speed) * 0.24 * dt;
       }
     }
-    state.pitch = THREE.MathUtils.clamp(state.pitch, -0.72, 0.54);
+    state.pitch = THREE.MathUtils.clamp(state.pitch, -0.76, 0.68);
 
     // Glider speed & lift
     const rollArc = state.isBarrelRolling ? Math.sin(state.barrelRollProgress * Math.PI) : 0;
@@ -1104,10 +1117,11 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       isAutoMode
         ? 0
         : -flightStats.sinkRate * levelMods.sinkScale * (1.0 - speedLiftBonus * 0.45) * sinkDamping;
-    const thermalLift = thermalStrength * 19.0 * flightStats.thermalLiftMul;
+    const thermalLift = thermalStrength * 20.5 * flightStats.thermalLiftMul;
+    const convectiveCloudLift = mode === 'playing' ? cloudLift * 9.5 * flightStats.thermalLiftMul : 0;
     const boostLift = boostBlend * flightStats.boostLift;
     const rollLift = rollArc * 3.8 * rollPower;
-    state.velocity.y += naturalSink + thermalLift + boostLift + rollLift;
+    state.velocity.y += naturalSink + thermalLift + convectiveCloudLift + boostLift + rollLift;
 
     const prevX = state.position.x;
     const prevZ = state.position.z;
@@ -1119,9 +1133,9 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       state.distanceFlown += Math.hypot(dx, dz);
     }
 
-    // Soft upper sky ceiling (plenty of serene open sky above the cloud deck!)
-    if (state.position.y > 136) {
-      state.position.y = THREE.MathUtils.lerp(state.position.y, 136, 1 - Math.exp(-3 * dt));
+    // High soft upper sky ceiling (360m — soar high above 200m+ cumulonimbus cathedrals!)
+    if (state.position.y > 360) {
+      state.position.y = THREE.MathUtils.lerp(state.position.y, 360, 1 - Math.exp(-3 * dt));
       if (state.pitch > 0) state.pitch *= 1 - 2 * dt;
     }
 

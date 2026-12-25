@@ -9,7 +9,7 @@ import {
 } from './terrainMath.js';
 
 const GRID_RADIUS = 1;
-const MAX_RINGS = 48;
+const MAX_RINGS = 76;
 const MAX_THERMALS = 16;
 const MAX_PARTICLES = 260;
 const AMBIENT_MOTES = 54;
@@ -33,15 +33,15 @@ const THERMAL_FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vWorldPos;
 
   void main() {
-    // Crisp comic spiraling upward wind ribbons (cyan + warm paper white!)
-    float spiral1 = sin(vUv.x * 18.8495 + vUv.y * 13.0 - uTime * 3.6);
-    float spiral2 = sin(vUv.x * 12.5663 - vUv.y * 9.0 - uTime * 2.4);
+    // Crisp comic spiraling upward wind ribbons (world-space Y wavelength stays consistent at any height!)
+    float spiral1 = sin(vUv.x * 18.8495 + vWorldPos.y * 0.18 - uTime * 3.6);
+    float spiral2 = sin(vUv.x * 12.5663 - vWorldPos.y * 0.12 - uTime * 2.4);
     float bandA = smoothstep(0.45, 0.85, spiral1);
     float bandB = smoothstep(0.55, 0.9, spiral2);
 
     float vFade = smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.65, vUv.y);
     float horizDist = length(vWorldPos.xz - cameraPosition.xz);
-    float distFade = 1.0 - smoothstep(90.0, 188.0, horizDist);
+    float distFade = 1.0 - smoothstep(125.0, 250.0, horizDist);
     vec3 col = mix(uColorA, uColorB, bandB);
     float alpha = (0.04 + bandA * 0.22 + bandB * 0.14) * vFade * distFade;
     if (alpha < 0.008) discard;
@@ -139,12 +139,19 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     transparent: true,
     side: THREE.DoubleSide,
     depthWrite: false,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
 
   const outerRingsMesh = new THREE.InstancedMesh(outerRingGeo, outerRingMat, MAX_RINGS);
   const innerHalosMesh = new THREE.InstancedMesh(innerHaloGeo, innerHaloMat, MAX_RINGS);
   outerRingsMesh.frustumCulled = false;
   innerHalosMesh.frustumCulled = false;
+  innerHalosMesh.renderOrder = 4;
+  innerHalosMesh.layers.set(1);
   // Pre-allocate instanceColor attributes before first render so shaders compile once cleanly
   for (let i = 0; i < MAX_RINGS; i++) {
     outerRingsMesh.setColorAt(i, GOLD_RING_COLOR);
@@ -157,9 +164,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   group.add(outerRingsMesh);
   group.add(innerHalosMesh);
 
-  // 2. Comic Spiraling Thermal Updrafts (tall enough to lift right up above the clouds!)
-  const thermalGeo = new THREE.CylinderGeometry(7.6, 5.2, 74, 16, 1, true);
-  thermalGeo.translate(0, 37, 0);
+  // 2. Comic Spiraling Thermal Updrafts (unit-height cylinder scaled dynamically to each thermal's true topY!)
+  const thermalGeo = new THREE.CylinderGeometry(7.8, 5.4, 1.0, 16, 1, true);
+  thermalGeo.translate(0, 0.5, 0);
   const thermalUniforms = {
     uTime: sharedUniforms.uTime,
     uColorA: { value: new THREE.Color('#fffdf6') },
@@ -172,11 +179,17 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
   const thermalsMesh = new THREE.InstancedMesh(thermalGeo, thermalMat, MAX_THERMALS);
   thermalsMesh.frustumCulled = false;
   thermalsMesh.count = 0;
-  thermalsMesh.renderOrder = 2;
+  thermalsMesh.renderOrder = 4;
+  thermalsMesh.layers.set(1);
   group.add(thermalsMesh);
 
   // 3. Pooled Comic Confetti / Sparkle / Petal Particles
@@ -186,9 +199,17 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     color: '#ffffff',
     transparent: true,
     opacity: 0.96,
+    depthWrite: false,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
   const particlesMesh = new THREE.InstancedMesh(particleGeo, particleMat, MAX_PARTICLES);
   particlesMesh.frustumCulled = false;
+  particlesMesh.renderOrder = 4;
+  particlesMesh.layers.set(1);
   particlesMesh.count = MAX_PARTICLES;
   group.add(particlesMesh);
 
@@ -398,9 +419,10 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   function syncThermalMatrices() {
     for (let i = 0; i < activeThermals.length; i++) {
       const th = activeThermals[i];
+      const h = Math.max(40, (th.topY || th.y + 76) - th.y);
       _pos.set(th.x, th.y, th.z);
       _quat.identity();
-      _scale.set(1, 1, 1);
+      _scale.set(1, h, 1);
       _mat.compose(_pos, _quat, _scale);
       thermalsMesh.setMatrixAt(i, _mat);
     }
@@ -549,19 +571,47 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
           });
         }
 
+        // Upper-world Cloud Sea sky rings (106m..235m) sweeping over the sunlit cloud swells & sky peaks!
+        const skyRingCount = 2;
+        const skyBaseX = cx * CHUNK_SIZE + (hash2D(cx, cz, 303) - 0.5) * 90;
+        const skyBaseZ = chunkCenterZ + (hash2D(cx, cz, 304) - 0.5) * 80;
+        const skyAng = (hash2D(cx, cz, 305) - 0.5) * 1.4;
+        const skyStartY = 108 + hash2D(cx, cz, 306) * 96; // 108m..204m right above the cloud sea lid!
+        for (let i = 0; i < skyRingCount && activeRings.length < MAX_RINGS; i++) {
+          const id = `${cx},${cz},sky,${i}`;
+          if (collectedIds.has(id)) continue;
+          const step = i * 54;
+          const wx = skyBaseX + Math.sin(skyAng) * step;
+          const wz = skyBaseZ - Math.cos(skyAng) * step;
+          const wy = skyStartY + i * (14 + hash2D(cx + i, cz, 307) * 16);
+          activeRings.push({
+            id,
+            x: wx,
+            y: wy,
+            z: wz,
+            yaw: skyAng,
+            phase: hash2D(cx + i, cz, 308) * Math.PI * 2,
+            style: i === 1 && hash2D(cx, cz, 309) > 0.55 ? 'roll' : 'gold',
+            collected: false,
+            collectAnim: 0,
+          });
+        }
+
         if (activeThermals.length < MAX_THERMALS) {
           const rx = hash2D(cx * 23 + 1, cz * 47 + 1, 201);
           const rz = hash2D(cx * 47 + 1, cz * 23 + 1, 202);
           const wx = cx * CHUNK_SIZE + (rx - 0.5) * (CHUNK_SIZE - 44);
           const wz = cz * CHUNK_SIZE + (rz - 0.5) * (CHUNK_SIZE - 44);
           const groundY = Math.max(WATER_LEVEL, getTerrainHeight(wx, wz));
+          // Towering super-thermals (150m -> 255m) visibly piercing straight through the Cloud Sea Lid!
+          const thermalHeight = 150 + hash2D(cx * 13, cz * 29, 205) * 105;
 
           activeThermals.push({
             x: wx,
             y: groundY - 2,
             z: wz,
-            radius: 13.5,
-            topY: Math.max(groundY + 76, 98),
+            radius: 15.0,
+            topY: Math.max(groundY + thermalHeight, 155),
           });
         }
       }
