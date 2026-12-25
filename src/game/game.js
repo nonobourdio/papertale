@@ -193,7 +193,6 @@ export function createGame(canvas, uiCallbacks = {}) {
   let levelCourseDist = 0;
   let levelProgressRatio = 0;
   let levelDistToGate = 0;
-  let levelHintIdx = -1;
   let offCourseWarnAt = -999;
   let levelUsedSteer = false;
   let levelUsedClimb = false;
@@ -851,7 +850,7 @@ export function createGame(canvas, uiCallbacks = {}) {
 
       runMeters = Math.floor(plane.state.distanceFlown);
 
-      // Level-Mode Course Logic (Progress, Tutorials, Hints, Finish Gate)
+      // Level-Mode Course Logic (Progress, Tutorials, Finish Gate)
       if (isLevelMode() && activeCourse && activeLevel) {
         if (Math.abs(input.steer) > 0.14) levelUsedSteer = true;
         if (input.pitch > 0.14) levelUsedClimb = true;
@@ -873,17 +872,6 @@ export function createGame(canvas, uiCallbacks = {}) {
         );
 
         evaluateTutorialSteps(false);
-
-        // Distance-triggered contextual course hints (Flight School intro levels)
-        if (activeLevel.courseHints && activeLevel.courseHints.length > 0) {
-          for (let i = levelHintIdx + 1; i < activeLevel.courseHints.length; i++) {
-            const h = activeLevel.courseHints[i];
-            if (levelCourseDist >= h.dist) {
-              levelHintIdx = i;
-              if (uiCallbacks.onCourseHint) uiCallbacks.onCourseHint(h);
-            }
-          }
-        }
 
         // Gentle off-course warning if player strays far laterally or overshoots gate
         if (
@@ -1070,7 +1058,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     levelCourseDist = 0;
     levelProgressRatio = 0;
     levelDistToGate = 0;
-    levelHintIdx = -1;
     offCourseWarnAt = -999;
     levelUsedSteer = false;
     levelUsedClimb = false;

@@ -53,7 +53,7 @@ export const LEVELS = [
     name: 'First Glide',
     mechanicTag: 'STEERING & RINGS',
     subtitle: 'Steer gently through golden rings and cross the Finish Gate.',
-    tip: 'Move your mouse (or drag on touch) to steer smoothly into each golden ring.',
+    tip: 'Move your mouse, use Arrow keys, or drag on touch to steer smoothly into each golden ring.',
     clearReward: 15,
     starReward: 6,
     start: { x: 0, z: 0, yaw: 0, clearance: 22, useRiverCenter: true },
@@ -66,13 +66,9 @@ export const LEVELS = [
       star3: { type: 'rings', target: 6, label: 'Collect all 6 golden rings' },
     },
     tutorialSteps: [
-      { id: 'steer', label: 'Steer left or right (Mouse or Drag)', check: 'moved' },
+      { id: 'steer', label: 'Steer left or right (Mouse, Arrows or Drag)', check: 'moved' },
       { id: 'rings', label: 'Fly through 3 golden rings', check: 'rings', target: 3 },
       { id: 'gate', label: 'Cross the Finish Gate', check: 'finish' },
-    ],
-    courseHints: [
-      { dist: 0, tag: 'LESSON 01 · STEER', text: 'Move your mouse (or drag on touch) to steer. Aim for the golden rings!' },
-      { dist: 195, tag: 'FINISH AHEAD', text: 'Great gliding! Keep banking gently toward the glowing Finish Gate.' },
     ],
     rings: [
       { dist: 58, offset: 0, alt: 19 },
@@ -109,13 +105,9 @@ export const LEVELS = [
       star3: { type: 'ringsAndEnergy', target: 7, minEnergy: 0.35, label: 'All 7 rings & finish ≥ 35% Energy' },
     },
     tutorialSteps: [
-      { id: 'climb', label: 'Pull up to climb (Mouse Up or Drag Up)', check: 'climbed' },
+      { id: 'climb', label: 'Pull up to climb (Mouse Up, Up Arrow or Drag)', check: 'climbed' },
       { id: 'refill', label: 'Refill Energy via 4 rings', check: 'rings', target: 4 },
       { id: 'gate', label: 'Cross the Ridge Finish Gate', check: 'finish' },
-    ],
-    courseHints: [
-      { dist: 0, tag: 'LESSON 02 · ENERGY', text: 'Climbing drains Energy! If it hits 0%, you lose climb control and fall.' },
-      { dist: 220, tag: 'REFILL RHYTHM', text: 'Each golden ring refills Energy — dip slightly to grab rings, then pull up!' },
     ],
     rings: [
       { dist: 62, offset: 0, alt: 16 },
@@ -155,10 +147,6 @@ export const LEVELS = [
       { id: 'thermal', label: 'Ride a spiraling Thermal updraft', check: 'thermal' },
       { id: 'rings', label: 'Collect 4 high-altitude rings', check: 'rings', target: 4 },
       { id: 'gate', label: 'Reach the elevated Sky Gate', check: 'finish' },
-    ],
-    courseHints: [
-      { dist: 0, tag: 'LESSON 03 · THERMALS', text: 'Spot the spiraling wind column ahead? Fly inside it to soar up for free!' },
-      { dist: 270, tag: 'SECOND UPDRAFT', text: 'Catch the second thermal to climb cleanly to the high Finish Gate!' },
     ],
     rings: [
       { dist: 62, offset: 0, alt: 16 },
@@ -202,10 +190,6 @@ export const LEVELS = [
       { id: 'rings', label: 'Chain 4 rings along the canyon', check: 'rings', target: 4 },
       { id: 'gate', label: 'Cross the Finish Gate', check: 'finish' },
     ],
-    courseHints: [
-      { dist: 0, tag: 'LESSON 04 · BOOST', text: 'Hold Shift to fire your Breeze Boost! Watch your BST gauge.' },
-      { dist: 280, tag: 'SPRINT FINISH', text: 'Each ring refills Breeze — boost down the final blossom straightaway!' },
-    ],
     rings: [
       { dist: 70, offset: 0, alt: 20 },
       { dist: 152, offset: -10, alt: 18 },
@@ -231,7 +215,7 @@ export const LEVELS = [
     name: 'Barrel Roll',
     mechanicTag: 'BARREL ROLL',
     subtitle: 'Spin through pink-rimmed rings for wider catch & style bonuses!',
-    tip: 'Press Space (or tap ROLL on touch) to barrel roll toward your mouse side and magnet-snag rings!',
+    tip: 'Press Space (or tap ROLL on touch) to barrel roll toward your steering side and magnet-snag rings!',
     clearReward: 32,
     starReward: 10,
     start: { x: 460, z: -380, yaw: 0.12, clearance: 23 },
@@ -246,10 +230,6 @@ export const LEVELS = [
       { id: 'roll', label: 'Perform a Barrel Roll (Space)', check: 'rolled' },
       { id: 'rollCatch', label: 'Catch 1 ring mid-Barrel Roll', check: 'rollCatches', target: 1 },
       { id: 'gate', label: 'Cross the Finish Gate', check: 'finish' },
-    ],
-    courseHints: [
-      { dist: 0, tag: 'LESSON 05 · BARREL ROLL', text: 'Press Space to Barrel Roll toward your mouse side! It widens ring catch & adds +1 coin!' },
-      { dist: 240, tag: 'PINK ROLL RINGS', text: 'Pink-halos mark stylish Barrel Roll targets — trigger Roll right before entering!' },
     ],
     rings: [
       { dist: 68, offset: 0, alt: 19 },
@@ -393,7 +373,7 @@ export const LEVELS = [
     name: 'Twin Vortex',
     mechanicTag: 'BARREL ROLLS',
     subtitle: 'Zig-zag across coastal islets with back-to-back Barrel Roll jukes.',
-    tip: 'Mid-roll ring catches refund roll cooldown instantly — aim your mouse and press Space across the staggered rings!',
+    tip: 'Mid-roll ring catches refund roll cooldown instantly — steer with mouse or arrows and press Space across the staggered rings!',
     clearReward: 48,
     starReward: 15,
     start: { x: -640, z: -420, yaw: -0.08, clearance: 21 },

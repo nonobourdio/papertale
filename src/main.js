@@ -194,6 +194,11 @@ function triggerComicWipe(label) {
   wipeTimer = setTimeout(() => comicWipe.classList.remove('active'), 760);
 }
 
+function hideTextBubble() {
+  clearTimeout(speechTimer);
+  speechToast.classList.add('hidden');
+}
+
 function showTextBubble(tag, message, durationMs = 4600) {
   speechSpeaker.textContent = tag;
   speechText.textContent = message;
@@ -776,6 +781,7 @@ function syncModeUI(mode) {
     setTimeout(() => {
       if (game.getMode() !== 'home') homeOverlay.classList.add('hidden');
     }, 380);
+    hideTextBubble();
     shopOverlay.classList.add('hidden');
     levelsOverlay.classList.add('hidden');
     deathOverlay.classList.add('hidden');
@@ -956,10 +962,6 @@ const game = createGame(canvas, {
     renderTutorialChecklist(steps);
   },
 
-  onCourseHint(hint) {
-    showTextBubble(hint.tag, hint.text, 4400);
-  },
-
   onOffCourseWarning() {
     showTextBubble('OFF COURSE!', 'Follow the floating arrow pointer back toward the Finish Gate!', 3200);
   },
@@ -1083,12 +1085,6 @@ function launchSpecificLevel(levelId) {
   if (!res.ok) return;
   const lvl = res.level;
   triggerComicWipe(`LVL ${lvl.code} · ${lvl.name.toUpperCase()}`);
-  if (!lvl.courseHints || lvl.courseHints.length === 0) {
-    setTimeout(() => {
-      if (game.getMode() !== 'playing') return;
-      showTextBubble(`LVL ${lvl.code} · ${lvl.mechanicTag}`, lvl.tip, 4400);
-    }, 520);
-  }
 }
 
 function launchRun() {
@@ -1204,12 +1200,6 @@ victoryNextBtn.addEventListener('click', () => {
     const res = game.startNextLevel();
     if (res.ok) {
       triggerComicWipe(`LVL ${res.level.code} · ${res.level.name.toUpperCase()}`);
-      if (!res.level.courseHints || res.level.courseHints.length === 0) {
-        setTimeout(() => {
-          if (game.getMode() !== 'playing') return;
-          showTextBubble(`LVL ${res.level.code} · ${res.level.mechanicTag}`, res.level.tip, 4400);
-        }, 520);
-      }
     }
   } else {
     launchRun();

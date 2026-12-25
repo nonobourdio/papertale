@@ -2,8 +2,10 @@
  * Unified input controller for Papertale.
  * - PC: locks and hides the mouse cursor inside the game window via Pointer Lock
  *   during flight, tracking clamped virtual cursor position from relative mouse movement
- *   (with seamless fallback if Pointer Lock is unavailable), Spacebar triggers a barrel
- *   roll toward the virtual mouse side, and Shift turns on Breeze Boost.
+ *   (with seamless fallback if Pointer Lock is unavailable), while also supporting
+ *   keyboard Arrow keys (Left/Right to bank & turn, Up/Down to pitch) so players can
+ *   seamlessly steer with whichever they prefer. Spacebar triggers a barrel roll toward
+ *   the active steering side, and Shift turns on Breeze Boost.
  * - Touch / Pen: preserves canvas drag-joystick steering plus touch BOOST & ROLL buttons.
  */
 export function createControls(canvas, options = {}) {
@@ -58,6 +60,7 @@ export function createControls(canvas, options = {}) {
   let lockAimX = 0;
   let lockAimY = 0;
   let lastInputWasTouch = false;
+  let lastSteerSource = 'mouse'; // 'mouse' | 'keyboard'
 
   let boostButtonHeld = false;
 
@@ -80,7 +83,26 @@ export function createControls(canvas, options = {}) {
   const LOCK_SPIKE_DISCARD = 420;
   const LOCK_MAX_DELTA = 220;
   const VERTICAL_SENSITIVITY = 0.5;
+  const KEYBOARD_PITCH_SCALE = VERTICAL_SENSITIVITY;
   const ENABLE_MOVE_THRESHOLD_PX = 4;
+
+  function isArrowCode(code) {
+    return (
+      code === 'ArrowLeft' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowDown'
+    );
+  }
+
+  function isArrowKeyHeld() {
+    return (
+      keys.has('ArrowLeft') ||
+      keys.has('ArrowRight') ||
+      keys.has('ArrowUp') ||
+      keys.has('ArrowDown')
+    );
+  }
 
   function emitDrag() {
     if (onDragChange) onDragChange(drag);
@@ -142,6 +164,7 @@ export function createControls(canvas, options = {}) {
   }
 
   function applyLockedMovement(rawDx, rawDy) {
+    if (isArrowKeyHeld()) return;
     if (Math.abs(rawDx) > LOCK_SPIKE_DISCARD || Math.abs(rawDy) > LOCK_SPIKE_DISCARD) {
       return;
     }
@@ -154,13 +177,21 @@ export function createControls(canvas, options = {}) {
     lockAimX = Math.max(-1, Math.min(1, lockAimX + dx / radiusX));
     lockAimY = Math.max(-1, Math.min(1, lockAimY + (dy / radiusY) * VERTICAL_SENSITIVITY));
 
+    const nextSteer = mapAxis(lockAimX, LOCK_DEADZONE, 1.0);
+    // Moving mouse up (negative dy -> negative lockAimY) climbs (+pitch); down dives (-pitch)
+    const nextPitch = -mapAxis(lockAimY, LOCK_DEADZONE, 1.0);
+
+    if (lastSteerSource === 'keyboard' && nextSteer === 0 && nextPitch === 0) {
+      return;
+    }
+
+    lastSteerSource = 'mouse';
     mousePos.nx = lockAimX;
     mousePos.ny = lockAimY;
     mousePos.hasPosition = true;
 
-    pointerFollow.steer = mapAxis(lockAimX, LOCK_DEADZONE, 1.0);
-    // Moving mouse up (negative dy -> negative lockAimY) climbs (+pitch); down dives (-pitch)
-    pointerFollow.pitch = -mapAxis(lockAimY, LOCK_DEADZONE, 1.0);
+    pointerFollow.steer = nextSteer;
+    pointerFollow.pitch = nextPitch;
     pointerFollow.active = true;
 
     if (Math.abs(lockAimX) > 0.01) {
@@ -197,7 +228,7 @@ export function createControls(canvas, options = {}) {
         pointerFollow.pitch = 0;
       }
       awaitMouseMove = false;
-      pointerFollow.active = true;
+      pointerFollow.active = !isArrowKeyHeld();
     } else if (wasLocked && enabled) {
       pointerFollow.active = false;
       pointerFollow.steer = 0;
@@ -224,7 +255,14 @@ export function createControls(canvas, options = {}) {
       if (drag.active) {
         resolved = Math.abs(drag.steer) > 0.12 ? (drag.steer < 0 ? -1 : 1) : lastSteerSide;
       } else {
-        resolved = resolveMouseRollDir();
+        const kbSteer = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+        if (kbSteer !== 0) {
+          resolved = kbSteer;
+        } else if (lastSteerSource === 'keyboard') {
+          resolved = Math.abs(input.steer) > 0.12 ? (input.steer < 0 ? -1 : 1) : lastSteerSide;
+        } else {
+          resolved = resolveMouseRollDir();
+        }
       }
     }
     pendingRollDir = resolved < 0 ? -1 : 1;
@@ -249,6 +287,31 @@ export function createControls(canvas, options = {}) {
         e.preventDefault();
         if (!e.repeat) {
           queueBarrelRoll(0);
+        }
+      }
+      return;
+    }
+
+    if (isArrowCode(e.code)) {
+      if (enabled) {
+        e.preventDefault();
+        keys.add(e.code);
+        lastSteerSource = 'keyboard';
+        input.hasUserMoved = true;
+
+        if (e.code === 'ArrowLeft') lastSteerSide = -1;
+        else if (e.code === 'ArrowRight') lastSteerSide = 1;
+
+        // Release stale mouse aim so keyboard steering feels clean until mouse moves again
+        pointerFollow.active = false;
+        pointerFollow.steer = 0;
+        pointerFollow.pitch = 0;
+        lockAimX = 0;
+        lockAimY = 0;
+        if (!isPointerLocked && mousePos.hasPosition) {
+          awaitMouseMove = true;
+          enableOriginX = mousePos.clientX;
+          enableOriginY = mousePos.clientY;
         }
       }
       return;
@@ -344,8 +407,20 @@ export function createControls(canvas, options = {}) {
         return;
       }
 
-      updateMouseCoords(e.clientX, e.clientY);
-      if (!enabled) return;
+      if (!enabled) {
+        updateMouseCoords(e.clientX, e.clientY);
+        return;
+      }
+
+      if (isArrowKeyHeld()) {
+        mousePos.clientX = e.clientX;
+        mousePos.clientY = e.clientY;
+        awaitMouseMove = true;
+        enableOriginX = e.clientX;
+        enableOriginY = e.clientY;
+        pointerFollow.active = false;
+        return;
+      }
 
       if (awaitMouseMove) {
         const moved = Math.hypot(e.clientX - enableOriginX, e.clientY - enableOriginY);
@@ -353,6 +428,8 @@ export function createControls(canvas, options = {}) {
         awaitMouseMove = false;
       }
 
+      updateMouseCoords(e.clientX, e.clientY);
+      lastSteerSource = 'mouse';
       pointerFollow.active = true;
       if (Math.abs(pointerFollow.steer) > 0.04 || Math.abs(pointerFollow.pitch) > 0.04) {
         input.hasUserMoved = true;
@@ -422,9 +499,20 @@ export function createControls(canvas, options = {}) {
     let rawPitch = 0;
 
     if (enabled) {
+      const kbLeft = keys.has('ArrowLeft');
+      const kbRight = keys.has('ArrowRight');
+      const kbUp = keys.has('ArrowUp');
+      const kbDown = keys.has('ArrowDown');
+      const kbActive = kbLeft || kbRight || kbUp || kbDown;
+
       if (drag.active) {
         rawSteer = drag.steer;
         rawPitch = drag.pitch;
+      } else if (kbActive) {
+        if (kbLeft) rawSteer -= 1;
+        if (kbRight) rawSteer += 1;
+        if (kbUp) rawPitch += KEYBOARD_PITCH_SCALE;
+        if (kbDown) rawPitch -= KEYBOARD_PITCH_SCALE;
       } else if (pointerFollow.active) {
         rawSteer = pointerFollow.steer;
         rawPitch = pointerFollow.pitch;
@@ -482,7 +570,7 @@ export function createControls(canvas, options = {}) {
         input.pitch = 0;
       } else {
         const launchedByMouseClick = performance.now() - lastMouseUpTime < 150;
-        if (mousePos.hasPosition && launchedByMouseClick) {
+        if (mousePos.hasPosition && (launchedByMouseClick || lastSteerSource === 'keyboard')) {
           awaitMouseMove = true;
           enableOriginX = mousePos.clientX;
           enableOriginY = mousePos.clientY;
@@ -493,6 +581,10 @@ export function createControls(canvas, options = {}) {
         }
       }
     } else {
+      keys.delete('ArrowLeft');
+      keys.delete('ArrowRight');
+      keys.delete('ArrowUp');
+      keys.delete('ArrowDown');
       const wasDragging = drag.active;
       drag.active = false;
       drag.pointerId = null;
