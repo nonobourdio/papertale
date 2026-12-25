@@ -100,6 +100,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     quality: 'crisp',
     comicShaders: true,
     halftone: true,
+    muted: false,
     ...loadPrefs(),
   };
 
@@ -159,6 +160,9 @@ export function createGame(canvas, uiCallbacks = {}) {
   const collectibles = createCollectiblesSystem(scene, sharedUniforms);
   const levelVisuals = createLevelCourseVisuals(scene, sharedUniforms);
   const audio = createAudioEngine();
+  if (prefs.muted) {
+    audio.setMuted(true);
+  }
   let lastPointerLockPauseAt = -Infinity;
 
   const controls = createControls(canvas, {
@@ -1080,6 +1084,8 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     if (typeof muted === 'boolean') {
       audio.setMuted(muted);
+      prefs.muted = muted;
+      savePrefs(prefs);
     }
     if (!audio.isMuted()) {
       audio.init();
@@ -1114,6 +1120,8 @@ export function createGame(canvas, uiCallbacks = {}) {
   function startEndless({ muted } = {}) {
     if (typeof muted === 'boolean') {
       audio.setMuted(muted);
+      prefs.muted = muted;
+      savePrefs(prefs);
     }
     if (!audio.isMuted()) {
       audio.init();
@@ -1353,10 +1361,14 @@ export function createGame(canvas, uiCallbacks = {}) {
   }
 
   function toggleMute() {
-    audio.init();
     const next = !audio.isMuted();
     audio.setMuted(next);
-    if (!next) audio.playUiPop();
+    if (!next) {
+      audio.init();
+      audio.playUiPop();
+    }
+    prefs.muted = next;
+    savePrefs(prefs);
     return next;
   }
 
@@ -1460,7 +1472,12 @@ export function createGame(canvas, uiCallbacks = {}) {
       audio.init();
       controls.triggerBarrelRoll(dir);
     },
-    playUiPop: () => audio.playUiPop(),
+    playUiPop: () => {
+      if (!audio.isMuted()) {
+        audio.init();
+        audio.playUiPop();
+      }
+    },
     getPrefs: () => ({ ...prefs }),
     getProgress: cloneProgress,
     getRunSummary,
