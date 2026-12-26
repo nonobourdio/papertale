@@ -60,6 +60,7 @@ const hudAlt = document.getElementById('hud-alt');
 const hudAltWrap = document.getElementById('hud-alt-wrap');
 const breezeTrack = document.getElementById('breeze-track');
 const breezeFill = document.getElementById('breeze-fill');
+const breezeFillStripes = document.getElementById('breeze-fill-stripes');
 const rollPillBtn = document.getElementById('roll-pill-btn');
 const rollFill = document.getElementById('roll-fill');
 const touchRollBtn = document.getElementById('touch-roll-btn');
@@ -139,6 +140,7 @@ const isTouchDevice =
   window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 
 let scorePopTimer = null;
+let scorePopRaf = null;
 let speechTimer = null;
 let wipeTimer = null;
 let adSimTimer = null;
@@ -147,7 +149,16 @@ let shopReturnTarget = 'home'; // 'home' | 'dead' | 'victory'
 let levelsReturnTarget = 'home'; // 'home' | 'dead' | 'victory' | 'paused'
 
 function formatMeters(m) {
-  return `${Math.max(0, Math.floor(m)).toLocaleString('en-US')}m`;
+  const n = Math.max(0, Math.floor(m));
+  if (n < 1000) return `${n}m`;
+  const s = String(n);
+  let out = '';
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
+    if (i > 0 && (len - i) % 3 === 0) out += ',';
+    out += s[i];
+  }
+  return `${out}m`;
 }
 
 function triggerComicWipe(label) {
@@ -316,12 +327,14 @@ function openLevelsModal(from = 'home') {
   if (from === 'dead') deathOverlay.classList.add('hidden');
   if (from === 'victory') victoryOverlay.classList.add('hidden');
   if (from === 'paused') pauseOverlay.classList.add('hidden');
+  game.setRenderSuspended(true);
   campaignMap.open(game.getProgress(), game.getActiveLevel());
 }
 
 function closeLevelsModal(restoreOverlay = true) {
   game.playUiPop();
   campaignMap.hide();
+  game.setRenderSuspended(false);
   if (!restoreOverlay) return;
   if (levelsReturnTarget === 'dead' && game.getMode() === 'dead') {
     deathOverlay.classList.remove('hidden');
@@ -608,15 +621,34 @@ function syncProgressUI(progress) {
   campaignMap.syncProgress(progress);
 }
 
+let lastHeaderCode = '';
+let lastHeaderName = '';
+let lastPauseBadge = '';
+
 function syncHeaderTag(data) {
+  let code = lastHeaderCode;
+  let name = lastHeaderName;
+  let badge = lastPauseBadge;
   if (data.isLevelMode && data.level) {
-    biomeCodeEl.textContent = `LVL ${data.level.code}`;
-    biomeNameEl.textContent = data.level.name.toUpperCase();
-    pauseBiomeBadge.textContent = `LVL ${data.level.code}`;
+    code = `LVL ${data.level.code}`;
+    name = data.level.name.toUpperCase();
+    badge = code;
   } else if (data.biome) {
-    biomeCodeEl.textContent = data.biome.code;
-    biomeNameEl.textContent = data.biome.name.toUpperCase();
-    pauseBiomeBadge.textContent = `${data.biome.code} ${data.biome.name.split(' ')[0].toUpperCase()}`;
+    code = data.biome.code;
+    name = data.biome.name.toUpperCase();
+    badge = `${data.biome.code} ${data.biome.name.split(' ')[0].toUpperCase()}`;
+  }
+  if (code !== lastHeaderCode) {
+    lastHeaderCode = code;
+    biomeCodeEl.textContent = code;
+  }
+  if (name !== lastHeaderName) {
+    lastHeaderName = name;
+    biomeNameEl.textContent = name;
+  }
+  if (badge !== lastPauseBadge) {
+    lastPauseBadge = badge;
+    pauseBiomeBadge.textContent = badge;
   }
 }
 
@@ -650,6 +682,7 @@ function syncModeUI(mode) {
     hideTextBubble();
     shopOverlay.classList.add('hidden');
     campaignMap.hide();
+    game.setRenderSuspended(false);
     deathOverlay.classList.add('hidden');
     victoryOverlay.classList.add('hidden');
     pauseOverlay.classList.add('hidden');
@@ -676,6 +709,7 @@ function syncModeUI(mode) {
     pauseOverlay.classList.add('hidden');
     shopOverlay.classList.add('hidden');
     campaignMap.hide();
+    game.setRenderSuspended(false);
     victoryOverlay.classList.add('hidden');
     tutorialCard.classList.add('hidden');
     hideWaypointIndicator();
@@ -691,6 +725,7 @@ function syncModeUI(mode) {
     pauseOverlay.classList.add('hidden');
     shopOverlay.classList.add('hidden');
     campaignMap.hide();
+    game.setRenderSuspended(false);
     deathOverlay.classList.add('hidden');
     tutorialCard.classList.add('hidden');
     hideWaypointIndicator();
@@ -720,10 +755,14 @@ let waypointVisible = false;
 let waypointKind = '';
 let waypointLabelText = '';
 let waypointArrowTransform = '';
+let waypointLastX = NaN;
+let waypointLastY = NaN;
 
 function hideWaypointIndicator() {
   if (waypointVisible) {
     waypointVisible = false;
+    waypointLastX = NaN;
+    waypointLastY = NaN;
     waypointIndicator.classList.add('hidden');
   }
 }
@@ -742,6 +781,8 @@ function updateWaypointIndicator(wp) {
 
   if (!waypointVisible) {
     waypointVisible = true;
+    waypointLastX = NaN;
+    waypointLastY = NaN;
     waypointIndicator.classList.remove('hidden');
   }
 
@@ -753,7 +794,15 @@ function updateWaypointIndicator(wp) {
 
   const px = wp.screenX * viewportW;
   const py = wp.screenY * viewportH;
-  waypointIndicator.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) translate(-50%, -50%)`;
+  if (
+    Number.isNaN(waypointLastX) ||
+    Math.abs(px - waypointLastX) > 0.25 ||
+    Math.abs(py - waypointLastY) > 0.25
+  ) {
+    waypointLastX = px;
+    waypointLastY = py;
+    waypointIndicator.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) translate(-50%, -50%)`;
+  }
 
   const arrowTransform = wp.offscreen
     ? `rotate(${((wp.angle * 180) / Math.PI).toFixed(1)}deg)`
@@ -807,6 +856,29 @@ function updateDragJoystick(drag) {
   }
 }
 
+const hudCache = {
+  runCoins: -1,
+  coinsPerRing: -1,
+  runMetersText: '',
+  meterGoalText: '',
+  meterScale: '',
+  speed: -1,
+  altitude: -9999,
+  lowAlt: false,
+  breezeShift: '',
+  isExhausted: false,
+  isBoosting: false,
+  rollScale: '',
+  rollReadyState: null,
+  isRolling: false,
+  rollLeft: false,
+  rollRight: false,
+  rollRecharging: false,
+  statCoins: '',
+  statMeters: '',
+  statBest: '',
+};
+
 const game = createGame(canvas, {
   onDragUpdate(drag) {
     updateDragJoystick(drag);
@@ -835,13 +907,16 @@ const game = createGame(canvas, {
   onCoinCollect(info) {
     const stylish = Boolean(info && info.stylish);
     hudScore.classList.remove('pop', 'stylish-pop');
-    void hudScore.offsetWidth;
-    hudScore.classList.add(stylish ? 'stylish-pop' : 'pop');
     clearTimeout(scorePopTimer);
-    scorePopTimer = setTimeout(
-      () => hudScore.classList.remove('pop', 'stylish-pop'),
-      stylish ? 420 : 260
-    );
+    if (scorePopRaf !== null) cancelAnimationFrame(scorePopRaf);
+    scorePopRaf = requestAnimationFrame(() => {
+      scorePopRaf = null;
+      hudScore.classList.add(stylish ? 'stylish-pop' : 'pop');
+      scorePopTimer = setTimeout(
+        () => hudScore.classList.remove('pop', 'stylish-pop'),
+        stylish ? 420 : 260
+      );
+    });
   },
 
   onBarrelRollCatch({ gained, bonus }) {
@@ -883,55 +958,156 @@ const game = createGame(canvas, {
   },
 
   onHudUpdate(data) {
-    runCoinCountEl.textContent = String(data.runCoins);
-    coinRateTagEl.textContent = `+${data.coinsPerRing}`;
-    statCoins.textContent = String(data.runCoins);
+    const isPlaying = data.mode === 'playing';
+    const isPaused = data.mode === 'paused';
+
+    // Flight HUD elements are hidden on home/dead/victory overlays
+    if (!isPlaying && !isPaused) {
+      syncHeaderTag(data);
+      return;
+    }
+
+    if (data.runCoins !== hudCache.runCoins) {
+      hudCache.runCoins = data.runCoins;
+      runCoinCountEl.textContent = String(data.runCoins);
+    }
+    if (data.coinsPerRing !== hudCache.coinsPerRing) {
+      hudCache.coinsPerRing = data.coinsPerRing;
+      coinRateTagEl.textContent = `+${data.coinsPerRing}`;
+    }
+
+    let nextMetersText;
+    let nextGoalText;
+    let nextMeterScale;
+    let nextStatMeters = '';
+    let nextStatBest = '';
 
     if (data.isLevelMode && data.level) {
-      runMetersVal.textContent = `${data.runRings}/${data.levelTotalRings} RINGS`;
-      meterGoalLbl.textContent = `${data.levelDistToGate}m GATE`;
-      meterFill.style.transform = `scaleX(${Math.max(0, Math.min(1, data.levelProgressRatio)).toFixed(3)})`;
-      statMeters.textContent = `${data.runRings}/${data.levelTotalRings}`;
-      statBest.textContent = `${data.levelDistToGate}m`;
+      nextMetersText = `${data.runRings}/${data.levelTotalRings} RINGS`;
+      nextGoalText = `${data.levelDistToGate}m GATE`;
+      nextMeterScale = Math.max(0, Math.min(1, data.levelProgressRatio)).toFixed(3);
+      if (isPaused) {
+        nextStatMeters = `${data.runRings}/${data.levelTotalRings}`;
+        nextStatBest = `${data.levelDistToGate}m`;
+      }
     } else {
-      runMetersVal.textContent = formatMeters(data.runMeters);
-      statMeters.textContent = formatMeters(data.runMeters);
-      statBest.textContent = formatMeters(data.bestMeters);
+      nextMetersText = formatMeters(data.runMeters);
       if (data.nextLockedBiome) {
         const goal = data.nextLockedBiome.unlockMeters;
         const ratio = Math.min(1, data.runMeters / goal);
-        meterGoalLbl.textContent = `→ ${formatMeters(goal)} ${data.nextLockedBiome.name.split(' ')[0].toUpperCase()}`;
-        meterFill.style.transform = `scaleX(${ratio.toFixed(3)})`;
+        nextGoalText = `→ ${formatMeters(goal)} ${data.nextLockedBiome.name.split(' ')[0].toUpperCase()}`;
+        nextMeterScale = ratio.toFixed(3);
       } else {
-        meterGoalLbl.textContent = `BEST ${formatMeters(data.bestMeters)}`;
+        const bestStr = formatMeters(data.bestMeters);
+        nextGoalText = `BEST ${bestStr}`;
         const ratio = data.bestMeters > 0 ? Math.min(1, data.runMeters / data.bestMeters) : 1;
-        meterFill.style.transform = `scaleX(${ratio.toFixed(3)})`;
+        nextMeterScale = ratio.toFixed(3);
+      }
+      if (isPaused) {
+        nextStatMeters = nextMetersText;
+        nextStatBest = formatMeters(data.bestMeters);
       }
     }
 
-    hudSpd.textContent = String(data.speed);
-    hudAlt.textContent = `${data.altitude}m`;
-    hudAltWrap.classList.toggle('is-low-alt', data.mode === 'playing' && data.altitude <= 5);
+    if (nextMetersText !== hudCache.runMetersText) {
+      hudCache.runMetersText = nextMetersText;
+      runMetersVal.textContent = nextMetersText;
+    }
+    if (nextGoalText !== hudCache.meterGoalText) {
+      hudCache.meterGoalText = nextGoalText;
+      meterGoalLbl.textContent = nextGoalText;
+    }
+    if (nextMeterScale !== hudCache.meterScale) {
+      hudCache.meterScale = nextMeterScale;
+      meterFill.style.transform = `scaleX(${nextMeterScale})`;
+    }
+
+    // Only write Pause Flight Deck stats when actually paused (never 20x/sec during flight!)
+    if (isPaused) {
+      const nextStatCoins = String(data.runCoins);
+      if (nextStatCoins !== hudCache.statCoins) {
+        hudCache.statCoins = nextStatCoins;
+        statCoins.textContent = nextStatCoins;
+      }
+      if (nextStatMeters !== hudCache.statMeters) {
+        hudCache.statMeters = nextStatMeters;
+        statMeters.textContent = nextStatMeters;
+      }
+      if (nextStatBest !== hudCache.statBest) {
+        hudCache.statBest = nextStatBest;
+        statBest.textContent = nextStatBest;
+      }
+    }
+
+    if (data.speed !== hudCache.speed) {
+      hudCache.speed = data.speed;
+      hudSpd.textContent = String(data.speed);
+    }
+    if (data.altitude !== hudCache.altitude) {
+      hudCache.altitude = data.altitude;
+      hudAlt.textContent = `${data.altitude}m`;
+    }
+    const lowAlt = isPlaying && data.altitude <= 5;
+    if (lowAlt !== hudCache.lowAlt) {
+      hudCache.lowAlt = lowAlt;
+      hudAltWrap.classList.toggle('is-low-alt', lowAlt);
+    }
+
     const breezeRatio = Math.max(0, Math.min(1, data.breeze));
-    const breezeClipRight = ((1 - breezeRatio) * 100).toFixed(2);
-    breezeFill.style.clipPath = `inset(0 ${breezeClipRight}% 0 0 round 999px)`;
-    const isExhausted = data.mode === 'playing' && Boolean(data.boostExhausted);
-    const isBoosting = data.mode === 'playing' && Boolean(data.isBoosting);
-    breezeTrack.classList.toggle('is-exhausted', isExhausted);
-    breezeTrack.classList.toggle('is-boosting', isBoosting);
-    touchBoostBtn.classList.toggle('is-exhausted', isExhausted);
-    touchBoostBtn.classList.toggle('is-boosting', isBoosting);
+    const breezeShift = ((1 - breezeRatio) * 100).toFixed(2);
+    if (breezeShift !== hudCache.breezeShift) {
+      hudCache.breezeShift = breezeShift;
+      breezeFill.style.transform = `translate3d(-${breezeShift}%, 0, 0)`;
+      if (breezeFillStripes) {
+        breezeFillStripes.style.transform = `translate3d(${breezeShift}%, 0, 0)`;
+      }
+    }
+
+    const isExhausted = isPlaying && Boolean(data.boostExhausted);
+    if (isExhausted !== hudCache.isExhausted) {
+      hudCache.isExhausted = isExhausted;
+      breezeTrack.classList.toggle('is-exhausted', isExhausted);
+      touchBoostBtn.classList.toggle('is-exhausted', isExhausted);
+    }
+    const isBoosting = isPlaying && Boolean(data.isBoosting);
+    if (isBoosting !== hudCache.isBoosting) {
+      hudCache.isBoosting = isBoosting;
+      breezeTrack.classList.toggle('is-boosting', isBoosting);
+      touchBoostBtn.classList.toggle('is-boosting', isBoosting);
+    }
 
     const rollReady = typeof data.barrelRollReady === 'number' ? data.barrelRollReady : 1;
     const isRolling = Boolean(data.isBarrelRolling);
-    rollFill.style.transform = `scaleX(${Math.max(0, Math.min(1, isRolling ? 1 : rollReady)).toFixed(3)})`;
-    rollPillBtn.classList.toggle('is-ready', !isRolling && rollReady >= 0.999);
-    rollPillBtn.classList.toggle('is-rolling', isRolling);
-    rollPillBtn.classList.toggle('roll-left', isRolling && data.barrelRollDir < 0);
-    rollPillBtn.classList.toggle('roll-right', isRolling && data.barrelRollDir >= 0);
-
-    touchRollBtn.classList.toggle('is-rolling', isRolling);
-    touchRollBtn.classList.toggle('is-recharging', !isRolling && rollReady < 0.999);
+    const nextRollScale = Math.max(0, Math.min(1, isRolling ? 1 : rollReady)).toFixed(3);
+    if (nextRollScale !== hudCache.rollScale) {
+      hudCache.rollScale = nextRollScale;
+      rollFill.style.transform = `scaleX(${nextRollScale})`;
+    }
+    const rollReadyState = !isRolling && rollReady >= 0.999;
+    if (rollReadyState !== hudCache.rollReadyState) {
+      hudCache.rollReadyState = rollReadyState;
+      rollPillBtn.classList.toggle('is-ready', rollReadyState);
+    }
+    if (isRolling !== hudCache.isRolling) {
+      hudCache.isRolling = isRolling;
+      rollPillBtn.classList.toggle('is-rolling', isRolling);
+      touchRollBtn.classList.toggle('is-rolling', isRolling);
+    }
+    const rollLeft = isRolling && data.barrelRollDir < 0;
+    if (rollLeft !== hudCache.rollLeft) {
+      hudCache.rollLeft = rollLeft;
+      rollPillBtn.classList.toggle('roll-left', rollLeft);
+    }
+    const rollRight = isRolling && data.barrelRollDir >= 0;
+    if (rollRight !== hudCache.rollRight) {
+      hudCache.rollRight = rollRight;
+      rollPillBtn.classList.toggle('roll-right', rollRight);
+    }
+    const rollRecharging = !isRolling && rollReady < 0.999;
+    if (rollRecharging !== hudCache.rollRecharging) {
+      hudCache.rollRecharging = rollRecharging;
+      touchRollBtn.classList.toggle('is-recharging', rollRecharging);
+    }
 
     syncHeaderTag(data);
   },

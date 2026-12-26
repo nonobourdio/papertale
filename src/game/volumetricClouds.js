@@ -4,6 +4,15 @@ export const CLOUD_MIN_Y = 50.0;
 export const CLOUD_LID_TOP = 102.0;
 export const CLOUD_MAX_Y = 305.0;
 const WEATHER_SPAN = 2200.0; // Vast seamless tileable Perlin cloud ocean (meters)
+const MAX_RAY_DIST = 1200.0;
+
+// 2x2 Bayer sub-pixel offsets for 4x-faster interleaved volumetric cloud raymarching
+const BAYER_2X2 = [
+  [0, 0],
+  [1, 1],
+  [1, 0],
+  [0, 1],
+];
 
 // ============================================================================
 // Pure Seamless Improved Gradient Perlin Noise (2D & 3D, Quintic C2 Smooth)
@@ -53,11 +62,10 @@ function tileablePerlin2D(u, v, period, offset) {
   const mask = period - 1;
   const px = u * period;
   const py = v * period;
-  const ix = Math.floor(px);
-  const iy = Math.floor(py);
+  const ix = px | 0;
+  const iy = py | 0;
   const fx = px - ix;
   const fy = py - iy;
-  // Quintic C2 fade curve: 6t^5 - 15t^4 + 10t^3
   const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
   const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
 
@@ -66,10 +74,12 @@ function tileablePerlin2D(u, v, period, offset) {
   const y0 = iy & mask;
   const y1 = (iy + 1) & mask;
 
-  const a0 = PERM[PERM[x0] + y0];
-  const b0 = PERM[PERM[x1] + y0];
-  const a1 = PERM[PERM[x0] + y1];
-  const b1 = PERM[PERM[x1] + y1];
+  const px0 = PERM[x0];
+  const px1 = PERM[x1];
+  const a0 = PERM[px0 + y0];
+  const b0 = PERM[px1 + y0];
+  const a1 = PERM[px0 + y1];
+  const b1 = PERM[px1 + y1];
 
   const n00 = grad2(a0, fx, fy);
   const n10 = grad2(b0, fx - 1, fy);
@@ -82,53 +92,59 @@ function tileablePerlin2D(u, v, period, offset) {
 }
 
 /**
- * Seamless tileable 3D Gradient Perlin noise (period must be power of 2).
- * Returns smooth values roughly in [-1, 1].
+ * Precomputed slice helper for fast 3D Perlin volume generation along X.
  */
-function tileablePerlin3D(u, v, w, period, offset) {
-  const mask = period - 1;
-  const px = u * period;
-  const py = v * period;
-  const pz = w * period;
-  const ix = Math.floor(px);
-  const iy = Math.floor(py);
-  const iz = Math.floor(pz);
-  const fx = px - ix;
-  const fy = py - iy;
-  const fz = pz - iz;
-
-  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
-  const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
-  const uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
-
-  const x0 = ((ix & mask) + offset) & 255;
-  const x1 = (((ix + 1) & mask) + offset) & 255;
-  const y0 = iy & mask;
-  const y1 = (iy + 1) & mask;
-  const z0 = iz & mask;
-  const z1 = (iz + 1) & mask;
-
+function tileablePerlin3D(u, fx, ux, x0, x1, fy, uy, y0, y1, fz, uz, z0, z1) {
   const A = PERM[x0] + y0;
+  const B = PERM[x1] + y0;
+  const A1 = PERM[x0] + y1;
+  const B1 = PERM[x1] + y1;
+
   const AA = PERM[A] + z0;
   const AB = PERM[A] + z1;
-  const B = PERM[x1] + y0;
   const BA = PERM[B] + z0;
   const BB = PERM[B] + z1;
-  const A1 = PERM[x0] + y1;
   const AA1 = PERM[A1] + z0;
   const AB1 = PERM[A1] + z1;
-  const B1 = PERM[x1] + y1;
   const BA1 = PERM[B1] + z0;
   const BB1 = PERM[B1] + z1;
 
-  const l0 = grad3(PERM[AA], fx, fy, fz) + (grad3(PERM[BA], fx - 1, fy, fz) - grad3(PERM[AA], fx, fy, fz)) * ux;
-  const l1 = grad3(PERM[AA1], fx, fy - 1, fz) + (grad3(PERM[BA1], fx - 1, fy - 1, fz) - grad3(PERM[AA1], fx, fy - 1, fz)) * ux;
-  const l2 = grad3(PERM[AB], fx, fy, fz - 1) + (grad3(PERM[BB], fx - 1, fy, fz - 1) - grad3(PERM[AB], fx, fy, fz - 1)) * ux;
-  const l3 = grad3(PERM[AB1], fx, fy - 1, fz - 1) + (grad3(PERM[BB1], fx - 1, fy - 1, fz - 1) - grad3(PERM[AB1], fx, fy - 1, fz - 1)) * ux;
+  const fx1 = fx - 1;
+  const fy1 = fy - 1;
+  const fz1 = fz - 1;
+
+  const gAA = grad3(PERM[AA], fx, fy, fz);
+  const gAA1 = grad3(PERM[AA1], fx, fy1, fz);
+  const gAB = grad3(PERM[AB], fx, fy, fz1);
+  const gAB1 = grad3(PERM[AB1], fx, fy1, fz1);
+
+  const l0 = gAA + (grad3(PERM[BA], fx1, fy, fz) - gAA) * ux;
+  const l1 = gAA1 + (grad3(PERM[BA1], fx1, fy1, fz) - gAA1) * ux;
+  const l2 = gAB + (grad3(PERM[BB], fx1, fy, fz1) - gAB) * ux;
+  const l3 = gAB1 + (grad3(PERM[BB1], fx1, fy1, fz1) - gAB1) * ux;
 
   const m0 = l0 + (l1 - l0) * uy;
   const m1 = l2 + (l3 - l2) * uy;
   return (m0 + (m1 - m0) * uz) * 0.92;
+}
+
+function precompute1DPerlinAxis(size, period, offset) {
+  const mask = period - 1;
+  const inv = 1.0 / size;
+  const f = new Float32Array(size);
+  const fade = new Float32Array(size);
+  const i0 = new Uint16Array(size);
+  const i1 = new Uint16Array(size);
+  for (let i = 0; i < size; i++) {
+    const p = (i + 0.5) * inv * period;
+    const ip = p | 0;
+    const fp = p - ip;
+    f[i] = fp;
+    fade[i] = fp * fp * fp * (fp * (fp * 6 - 15) + 10);
+    i0[i] = ((ip & mask) + offset) & 255;
+    i1[i] = (((ip + 1) & mask) + offset) & 255;
+  }
+  return { f, fade, i0, i1 };
 }
 
 function perlinFbm2D(u, v, basePeriod, octaves, seedOff) {
@@ -155,14 +171,14 @@ function billowPerlin2D(u, v, basePeriod, octaves, seedOff) {
   let p = basePeriod;
   for (let o = 0; o < octaves; o++) {
     const n = tileablePerlin2D(u, v, p, seedOff + o * 53);
-    // Smooth convex billow dome: 1 - |n| with C1-softened fold
     const b = 1.0 - Math.sqrt(n * n + 0.015);
     sum += b * amp;
     norm += amp;
     amp *= 0.48;
     p *= 2;
   }
-  return Math.max(0, Math.min(1, sum / norm));
+  const res = sum / norm;
+  return res < 0 ? 0 : res > 1 ? 1 : res;
 }
 
 /**
@@ -175,39 +191,57 @@ function billowPerlin2D(u, v, basePeriod, octaves, seedOff) {
 function createPerlin3DTexture(size = 48) {
   const data = new Uint8Array(size * size * size * 4);
   let ptr = 0;
-  const inv = 1.0 / size;
+
+  // Precompute 1D Perlin axis coordinates/fades (eliminates repeated floor/fade work in 3D loop)
+  const x4_11 = precompute1DPerlinAxis(size, 4, 11);
+  const x8_59 = precompute1DPerlinAxis(size, 8, 59);
+  const x16_131 = precompute1DPerlinAxis(size, 16, 131);
+  const x4_197 = precompute1DPerlinAxis(size, 4, 197);
+
+  const yz4 = precompute1DPerlinAxis(size, 4, 0);
+  const yz8 = precompute1DPerlinAxis(size, 8, 0);
+  const yz16 = precompute1DPerlinAxis(size, 16, 0);
 
   for (let z = 0; z < size; z++) {
-    const w = (z + 0.5) * inv;
+    const fz4 = yz4.f[z], uz4 = yz4.fade[z], z04 = yz4.i0[z], z14 = yz4.i1[z];
+    const fz8 = yz8.f[z], uz8 = yz8.fade[z], z08 = yz8.i0[z], z18 = yz8.i1[z];
+    const fz16 = yz16.f[z], uz16 = yz16.fade[z], z016 = yz16.i0[z], z116 = yz16.i1[z];
+
     for (let y = 0; y < size; y++) {
-      const v = (y + 0.5) * inv;
+      const fy4 = yz4.f[y], uy4 = yz4.fade[y], y04 = yz4.i0[y], y14 = yz4.i1[y];
+      const fy8 = yz8.f[y], uy8 = yz8.fade[y], y08 = yz8.i0[y], y18 = yz8.i1[y];
+      const fy16 = yz16.f[y], uy16 = yz16.fade[y], y016 = yz16.i0[y], y116 = yz16.i1[y];
+
       for (let x = 0; x < size; x++) {
-        const u = (x + 0.5) * inv;
+        const n4 = tileablePerlin3D(
+          0, x4_11.f[x], x4_11.fade[x], x4_11.i0[x], x4_11.i1[x],
+          fy4, uy4, y04, y14, fz4, uz4, z04, z14
+        );
+        const n8 = tileablePerlin3D(
+          0, x8_59.f[x], x8_59.fade[x], x8_59.i0[x], x8_59.i1[x],
+          fy8, uy8, y08, y18, fz8, uz8, z08, z18
+        );
+        const n16 = tileablePerlin3D(
+          0, x16_131.f[x], x16_131.fade[x], x16_131.i0[x], x16_131.i1[x],
+          fy16, uy16, y016, y116, fz16, uz16, z016, z116
+        );
+        const n4b = tileablePerlin3D(
+          0, x4_197.f[x], x4_197.fade[x], x4_197.i0[x], x4_197.i1[x],
+          fy4, uy4, y04, y14, fz4, uz4, z04, z14
+        );
 
-        const n4 = tileablePerlin3D(u, v, w, 4, 11);
-        const n8 = tileablePerlin3D(u, v, w, 8, 59);
-        const n16 = tileablePerlin3D(u, v, w, 16, 131);
-
-        // R: Pure smooth multi-octave Perlin FBM
         const fbm = (n4 * 0.56 + n8 * 0.29 + n16 * 0.15) * 0.5 + 0.5;
-
-        // G: Soft convex billow Perlin (1 - sqrt(n^2 + eps) avoids sharp creases!)
         const b4 = 1.0 - Math.sqrt(n4 * n4 + 0.02);
         const b8 = 1.0 - Math.sqrt(n8 * n8 + 0.02);
         const b16 = 1.0 - Math.sqrt(n16 * n16 + 0.02);
         const billow = b4 * 0.54 + b8 * 0.30 + b16 * 0.16;
-
-        // B: Offset medium Perlin for organic lateral flow & domain-warped shelves
-        const flow = tileablePerlin3D(u, v, w, 4, 197) * 0.65 + n8 * 0.35;
-        const flowNorm = flow * 0.5 + 0.5;
-
-        // A: High-frequency Perlin micro-texture
+        const flowNorm = (n4b * 0.65 + n8 * 0.35) * 0.5 + 0.5;
         const fine = (n8 * 0.42 + n16 * 0.58) * 0.5 + 0.5;
 
-        data[ptr++] = Math.round(Math.max(0, Math.min(1, fbm)) * 255);
-        data[ptr++] = Math.round(Math.max(0, Math.min(1, billow)) * 255);
-        data[ptr++] = Math.round(Math.max(0, Math.min(1, flowNorm)) * 255);
-        data[ptr++] = Math.round(Math.max(0, Math.min(1, fine)) * 255);
+        data[ptr++] = (fbm <= 0 ? 0 : fbm >= 1 ? 255 : (fbm * 255 + 0.5) | 0);
+        data[ptr++] = (billow <= 0 ? 0 : billow >= 1 ? 255 : (billow * 255 + 0.5) | 0);
+        data[ptr++] = (flowNorm <= 0 ? 0 : flowNorm >= 1 ? 255 : (flowNorm * 255 + 0.5) | 0);
+        data[ptr++] = (fine <= 0 ? 0 : fine >= 1 ? 255 : (fine * 255 + 0.5) | 0);
       }
     }
   }
@@ -231,23 +265,43 @@ function createPerlin3DTexture(size = 48) {
 function createPerlinDetail3DTexture(size = 32) {
   const data = new Uint8Array(size * size * size * 4);
   let ptr = 0;
-  const inv = 1.0 / size;
+
+  const x4_73 = precompute1DPerlinAxis(size, 4, 73);
+  const x8_163 = precompute1DPerlinAxis(size, 8, 163);
+  const x4_223 = precompute1DPerlinAxis(size, 4, 223);
+  const yz4 = precompute1DPerlinAxis(size, 4, 0);
+  const yz8 = precompute1DPerlinAxis(size, 8, 0);
 
   for (let z = 0; z < size; z++) {
-    const w = (z + 0.5) * inv;
-    for (let y = 0; y < size; y++) {
-      const v = (y + 0.5) * inv;
-      for (let x = 0; x < size; x++) {
-        const u = (x + 0.5) * inv;
-        const n4 = tileablePerlin3D(u, v, w, 4, 73);
-        const n8 = tileablePerlin3D(u, v, w, 8, 163);
-        const fbm = (n4 * 0.62 + n8 * 0.38) * 0.5 + 0.5;
-        const billow = (1.0 - Math.sqrt(n4 * n4 + 0.02)) * 0.62 + (1.0 - Math.sqrt(n8 * n8 + 0.02)) * 0.38;
-        const wisp = tileablePerlin3D(u, v, w, 4, 223) * 0.5 + 0.5;
+    const fz4 = yz4.f[z], uz4 = yz4.fade[z], z04 = yz4.i0[z], z14 = yz4.i1[z];
+    const fz8 = yz8.f[z], uz8 = yz8.fade[z], z08 = yz8.i0[z], z18 = yz8.i1[z];
 
-        data[ptr++] = Math.round(Math.max(0, Math.min(1, fbm)) * 255);
-        data[ptr++] = Math.round(Math.max(0, Math.min(1, billow)) * 255);
-        data[ptr++] = Math.round(Math.max(0, Math.min(1, wisp)) * 255);
+    for (let y = 0; y < size; y++) {
+      const fy4 = yz4.f[y], uy4 = yz4.fade[y], y04 = yz4.i0[y], y14 = yz4.i1[y];
+      const fy8 = yz8.f[y], uy8 = yz8.fade[y], y08 = yz8.i0[y], y18 = yz8.i1[y];
+
+      for (let x = 0; x < size; x++) {
+        const n4 = tileablePerlin3D(
+          0, x4_73.f[x], x4_73.fade[x], x4_73.i0[x], x4_73.i1[x],
+          fy4, uy4, y04, y14, fz4, uz4, z04, z14
+        );
+        const n8 = tileablePerlin3D(
+          0, x8_163.f[x], x8_163.fade[x], x8_163.i0[x], x8_163.i1[x],
+          fy8, uy8, y08, y18, fz8, uz8, z08, z18
+        );
+        const n4w = tileablePerlin3D(
+          0, x4_223.f[x], x4_223.fade[x], x4_223.i0[x], x4_223.i1[x],
+          fy4, uy4, y04, y14, fz4, uz4, z04, z14
+        );
+        const fbm = (n4 * 0.62 + n8 * 0.38) * 0.5 + 0.5;
+        const billow =
+          (1.0 - Math.sqrt(n4 * n4 + 0.02)) * 0.62 +
+          (1.0 - Math.sqrt(n8 * n8 + 0.02)) * 0.38;
+        const wisp = n4w * 0.5 + 0.5;
+
+        data[ptr++] = (fbm <= 0 ? 0 : fbm >= 1 ? 255 : (fbm * 255 + 0.5) | 0);
+        data[ptr++] = (billow <= 0 ? 0 : billow >= 1 ? 255 : (billow * 255 + 0.5) | 0);
+        data[ptr++] = (wisp <= 0 ? 0 : wisp >= 1 ? 255 : (wisp * 255 + 0.5) | 0);
         data[ptr++] = 255;
       }
     }
@@ -267,19 +321,27 @@ function createPerlinDetail3DTexture(size = 32) {
 }
 
 /**
- * Generates a 384x384 seamless RGBA8 Pure Multi-Octave Domain-Warped Gradient Perlin
- * Cloud-Sea Lid & Towering Cloud-Mountain Heightfield (ZERO circular primitive stamps!):
- *
- *   R = Cloud Sea Lid coverage (~80% continuous rolling sea of clouds with ~20% organic Perlin sky rifts!)
- *   G = Towering Perlin Cumulonimbus Mountain elevation rising organically right out of the cloud sea (0..1)
- *   B = Rolling Cloud Sea swell elevation (undulates both ceiling underside & sunlit ocean waves!)
- *   A = High-altitude wispy Perlin cirrus ribbons (Y = 215m..295m)
+ * Generates:
+ *  1) 384x384 seamless RGBA8 Pure Multi-Octave Domain-Warped Gradient Perlin Cloud Landscape
+ *     R = Cloud Sea Lid coverage (~74% continuous rolling sea of clouds with organic Perlin rifts)
+ *     G = Towering Perlin Cumulonimbus Mountain elevation rising out of the cloud sea (0..1)
+ *     B = Rolling Cloud Sea swell elevation
+ *     A = High-altitude wispy Perlin cirrus ribbons (Y = 215m..295m)
+ *  2) 96x96 conservative max-dilated Cloud Bounds Map (`boundsTex`, ±28m footprint > max ±22m flowWarp)
+ *     R = max Layer 1 ceiling (normalized), G = max Layer 2 ceiling (normalized),
+ *     B = max cirrus coverage, A = max Layer 1/2 combined ceiling (0 if empty rift)
+ *     Enables mathematically exact empty-space skipping BEFORE touching expensive 3D Perlin textures!
  */
 function createPerlinCloudLandscape(size = 384) {
   const data = new Uint8Array(size * size * 4);
   const cpuLid = new Float32Array(size * size);
   const cpuTower = new Float32Array(size * size);
   const cpuWave = new Float32Array(size * size);
+
+  // Per-texel exact ceilings & cirrus for fast separable conservative dilation
+  const lidCeil = new Float32Array(size * size);
+  const towerCeil = new Float32Array(size * size);
+  const cirrusArr = new Float32Array(size * size);
 
   const inv = 1.0 / size;
   let ptr = 0;
@@ -289,27 +351,22 @@ function createPerlinCloudLandscape(size = 384) {
     for (let x = 0; x < size; x++) {
       const u = (x + 0.5) * inv;
 
-      // 1. Smooth two-stage Perlin domain warp (creates sweeping jet-stream curves & organic rifts!)
       const qx = tileablePerlin2D(u, v, 4, 17) * 0.085 + tileablePerlin2D(u, v, 8, 41) * 0.032;
       const qy = tileablePerlin2D(u, v, 4, 79) * 0.085 + tileablePerlin2D(u, v, 8, 107) * 0.032;
       const wu = (u + qx + 2.0) % 1.0;
       const wv = (v + qy + 2.0) % 1.0;
 
-      // Secondary deeper warp for sinuous towering cloud mountain ranges
       const rx = tileablePerlin2D(wu, wv, 4, 149) * 0.065;
       const ry = tileablePerlin2D(wu, wv, 4, 181) * 0.065;
       const mu = (wu + rx + 2.0) % 1.0;
       const mv = (wv + ry + 2.0) % 1.0;
 
-      // 2. THE CLOUD SEA LID (R): Continuous rolling blanket (~74% sky cover) with dramatic sinuous Perlin rifts!
-      //    Leaves luminous sky breaks visible from the valley below while forming an endless cloud ocean from above.
       const lidRaw = perlinFbm2D(wu, wv, 4, 4, 23);
       const riftDetail = perlinFbm2D(u, v, 8, 3, 97);
       const lidField = lidRaw * 0.74 + riftDetail * 0.26;
       const lidT = Math.max(0, Math.min(1, (lidField - 0.385) / 0.21));
       const lidCov = lidT * lidT * (3.0 - 2.0 * lidT);
 
-      // 3. TOWERING PERLIN CLOUD MOUNTAINS (G): Rising dramatically right out of the cloud sea!
       const macroMass = perlinFbm2D(mu, mv, 4, 3, 131);
       const billowRidge = billowPerlin2D(mu, mv, 4, 4, 173);
       const finePeaks = billowPerlin2D(wu, wv, 8, 3, 211);
@@ -318,12 +375,10 @@ function createPerlinCloudLandscape(size = 384) {
       const mNorm = Math.max(0, Math.min(1, (mountainSignal - 0.47) / 0.33));
       const towerElev = Math.pow(mNorm, 1.18) * Math.min(1.0, lidCov * 1.25);
 
-      // 4. ROLLING CLOUD-SEA SWELLS (B): Undulating waves across the entire ocean of clouds!
       const waveA = billowPerlin2D(wu, wv, 8, 3, 59);
       const waveB = perlinFbm2D(u, v, 16, 2, 113);
       const swell = Math.max(0, Math.min(1, waveA * 0.68 + waveB * 0.32));
 
-      // 5. HIGH-ALTITUDE STRATOSPHERIC CIRRUS RIBBONS (A): Wind-stretched feathery wisps!
       const cirrusU = (u * 2.0 + qx * 1.4 + 2.0) % 1.0;
       const cirrusRaw = perlinFbm2D(cirrusU, wv, 4, 4, 229);
       const cirrus = Math.max(0, Math.min(1, (cirrusRaw - 0.56) / 0.28));
@@ -332,11 +387,73 @@ function createPerlinCloudLandscape(size = 384) {
       cpuLid[idx] = lidCov;
       cpuTower[idx] = towerElev;
       cpuWave[idx] = swell;
+      cirrusArr[idx] = cirrus;
 
-      data[ptr++] = Math.round(lidCov * 255);
-      data[ptr++] = Math.round(towerElev * 255);
-      data[ptr++] = Math.round(swell * 255);
-      data[ptr++] = Math.round(cirrus * 255);
+      lidCeil[idx] = lidCov > 0.015 ? 76.0 + swell * 25.0 + towerElev * 16.0 + 3.0 : 0.0;
+      towerCeil[idx] =
+        towerElev > 0.025
+          ? Math.min(CLOUD_MAX_Y, 68.0 + (1.0 - swell) * 8.0 + 32.0 + Math.pow(towerElev, 1.02) * 204.0 + 3.0)
+          : 0.0;
+
+      data[ptr++] = (lidCov * 255 + 0.5) | 0;
+      data[ptr++] = (towerElev * 255 + 0.5) | 0;
+      data[ptr++] = (swell * 255 + 0.5) | 0;
+      data[ptr++] = (cirrus * 255 + 0.5) | 0;
+    }
+  }
+
+  // Separable conservative max-dilation into 96x96 (block=4, pad=5 => ±28.6m > ±22m max flowWarp)
+  const bSize = 96;
+  const block = size / bSize; // 4
+  const pad = 5;
+  const hLid = new Float32Array(bSize * size);
+  const hTower = new Float32Array(bSize * size);
+  const hCirrus = new Float32Array(bSize * size);
+
+  for (let y = 0; y < size; y++) {
+    const rowOff = y * size;
+    const hRowOff = y * bSize;
+    for (let bx = 0; bx < bSize; bx++) {
+      let mL = 0;
+      let mT = 0;
+      let mC = 0;
+      const xStart = bx * block - pad;
+      const xEnd = xStart + block + pad * 2;
+      for (let sx = xStart; sx < xEnd; sx++) {
+        const wx = ((sx % size) + size) % size;
+        const i = rowOff + wx;
+        if (lidCeil[i] > mL) mL = lidCeil[i];
+        if (towerCeil[i] > mT) mT = towerCeil[i];
+        if (cirrusArr[i] > mC) mC = cirrusArr[i];
+      }
+      hLid[hRowOff + bx] = mL;
+      hTower[hRowOff + bx] = mT;
+      hCirrus[hRowOff + bx] = mC;
+    }
+  }
+
+  const boundsData = new Uint8Array(bSize * bSize * 4);
+  const invSpanY = 1.0 / (CLOUD_MAX_Y - CLOUD_MIN_Y);
+  let bPtr = 0;
+  for (let by = 0; by < bSize; by++) {
+    const yStart = by * block - pad;
+    const yEnd = yStart + block + pad * 2;
+    for (let bx = 0; bx < bSize; bx++) {
+      let mL = 0;
+      let mT = 0;
+      let mC = 0;
+      for (let sy = yStart; sy < yEnd; sy++) {
+        const wy = ((sy % size) + size) % size;
+        const i = wy * bSize + bx;
+        if (hLid[i] > mL) mL = hLid[i];
+        if (hTower[i] > mT) mT = hTower[i];
+        if (hCirrus[i] > mC) mC = hCirrus[i];
+      }
+      const mAll = mL > mT ? mL : mT;
+      boundsData[bPtr++] = mL > 0 ? Math.min(255, Math.ceil(Math.max(0, mL - CLOUD_MIN_Y) * invSpanY * 255)) : 0;
+      boundsData[bPtr++] = mT > 0 ? Math.min(255, Math.ceil(Math.max(0, mT - CLOUD_MIN_Y) * invSpanY * 255)) : 0;
+      boundsData[bPtr++] = Math.min(255, Math.ceil(mC * 255));
+      boundsData[bPtr++] = mAll > 0 ? Math.min(255, Math.ceil(Math.max(0, mAll - CLOUD_MIN_Y) * invSpanY * 255)) : 0;
     }
   }
 
@@ -347,17 +464,48 @@ function createPerlinCloudLandscape(size = 384) {
   tex.wrapT = THREE.RepeatWrapping;
   tex.needsUpdate = true;
 
-  return { tex, size, cpuLid, cpuTower, cpuWave };
+  const boundsTex = new THREE.DataTexture(boundsData, bSize, bSize, THREE.RGBAFormat, THREE.UnsignedByteType);
+  boundsTex.minFilter = THREE.NearestFilter;
+  boundsTex.magFilter = THREE.NearestFilter;
+  boundsTex.wrapS = THREE.RepeatWrapping;
+  boundsTex.wrapT = THREE.RepeatWrapping;
+  boundsTex.needsUpdate = true;
+
+  return { tex, boundsTex, size, cpuLid, cpuTower, cpuWave };
 }
 
 // ============================================================================
 // GLSL ES 3.00 Pure Perlin Cloud-Sea Lid & Towering Cloud-World Raymarcher
+// Optimized with:
+//   - Vertex-interpolated world ray directions (zero per-pixel mat4 multiplies)
+//   - Conservative 96x96 L1-cached empty-space skipping before 3D Perlin fetches
+//   - CPU-precomputed per-frame lighting palette uniforms
+//   - 2x2 interleaved quarter-pixel raymarching + depth-guarded temporal resolve
+//   - Analytical hardware scissor culling across all cloud passes
 // ============================================================================
 
 const FULLSCREEN_VERT_GLSL3 = /* glsl */ `
   out vec2 vUv;
   void main() {
     vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const RAY_VERT_GLSL3 = /* glsl */ `
+  uniform vec3 uCamForward;
+  uniform vec3 uCamRightTan;
+  uniform vec3 uCamUpTan;
+  uniform vec2 uSubpixelUvOffset;
+
+  out vec2 vUv;
+  out vec3 vRayDir;
+
+  void main() {
+    vec2 exactUv = uv + uSubpixelUvOffset;
+    vec2 ndc = exactUv * 2.0 - 1.0;
+    vUv = exactUv;
+    vRayDir = uCamForward + ndc.x * uCamRightTan + ndc.y * uCamUpTan;
     gl_Position = vec4(position.xy, 0.0, 1.0);
   }
 `;
@@ -373,38 +521,40 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
 
   uniform sampler2D tSceneDepth;
   uniform sampler2D uCloudMap;
+  uniform sampler2D uCloudBounds;
   uniform sampler3D uPerlin3D;
   uniform sampler3D uDetail3D;
 
-  uniform mat4 uInvProjection;
-  uniform mat4 uCameraWorld;
-  uniform vec3 uCameraForward;
+  uniform vec3 uCameraPos;
+  uniform vec3 uCamForward;
   uniform float uCameraNear;
   uniform float uCameraFar;
-  uniform vec2 uCloudResolution;
   uniform float uTime;
   uniform float uQualitySteps;
-  uniform float uAboveClouds; // 0 below lid -> 1 soaring above the cloud sea!
+  uniform float uAboveClouds;
+  uniform float uTemporalJitter;
 
-  // Live biome atmosphere uniforms
+  // CPU-precomputed live biome atmosphere & cloud lighting uniforms
   uniform vec3 uSunDirection;
-  uniform vec3 uSunColor;
-  uniform vec3 uSunLightColor;
+  uniform vec3 uSunCol;
+  uniform vec3 uDeepShadowCol;
+  uniform vec3 uUpperAmbientCol;
+  uniform vec3 uWarmBounceCol;
   uniform vec3 uZenithColor;
   uniform vec3 uMidColor;
   uniform vec3 uHorizonColor;
   uniform vec3 uHorizonBlush;
   uniform vec3 uHorizonFogColor;
-  uniform vec3 uShadowTint;
-  uniform vec3 uCloudTop;
-  uniform vec3 uCloudBelly;
 
   in vec2 vUv;
+  in vec3 vRayDir;
 
   const float CLOUD_MIN_Y = ${CLOUD_MIN_Y.toFixed(1)};
   const float CLOUD_MAX_Y = ${CLOUD_MAX_Y.toFixed(1)};
+  const float CLOUD_SPAN_Y = ${(CLOUD_MAX_Y - CLOUD_MIN_Y).toFixed(1)};
+  const float INV_CLOUD_SPAN_Y = ${(1.0 / (CLOUD_MAX_Y - CLOUD_MIN_Y)).toFixed(8)};
   const float INV_WEATHER_SPAN = ${(1.0 / WEATHER_SPAN).toFixed(8)};
-  const float MAX_RAY_DIST = 1200.0;
+  const float MAX_RAY_DIST = ${MAX_RAY_DIST.toFixed(1)};
 
   float remap(float v, float lo, float hi, float nLo, float nHi) {
     return nLo + (v - lo) * (nHi - nLo) / max(hi - lo, 0.0001);
@@ -417,62 +567,74 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
   float hgPhase(float cosTheta, float g) {
     float g2 = g * g;
     float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.032);
-    return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
+    return (1.0 - g2) / (4.0 * 3.14159265 * denom * sqrt(denom));
   }
 
-  // Pure multi-octave 3D Gradient Perlin cloud density:
+  // Pure multi-octave 3D Gradient Perlin cloud density with conservative empty-space skip:
   //   Layer 1: Vast rolling Cloud-Sea Lid (Y ~ 52m -> 96m) with organic Perlin sky rifts
   //   Layer 2: Sweeping Perlin Cloud Mountains & Towering Cumulonimbus rising out of the sea (up to 290m!)
   //   Layer 3: High-altitude ethereal wispy Perlin cirrus ribbons (Y ~ 215m -> 295m)
-  float sampleCloudDensity(vec3 p, float lodBias, bool doDetail, out float outHeightFrac, out float outIsLid) {
+  float sampleCloudDensity(
+    vec3 p,
+    vec2 windDrift,
+    float lodBias,
+    bool doDetail,
+    out float outHeightFrac,
+    out float outIsLid,
+    out float outEmptyClearance
+  ) {
     outHeightFrac = 0.5;
     outIsLid = 0.0;
+    outEmptyClearance = 0.0;
     if (p.y < CLOUD_MIN_Y || p.y > CLOUD_MAX_Y) return 0.0;
 
-    float slabH = clamp((p.y - CLOUD_MIN_Y) / (CLOUD_MAX_Y - CLOUD_MIN_Y), 0.0, 1.0);
-    vec2 windDrift = vec2(uTime * 1.10, uTime * 0.34);
+    float slabH = clamp((p.y - CLOUD_MIN_Y) * INV_CLOUD_SPAN_Y, 0.0, 1.0);
+    float slabH2 = slabH * slabH;
+    vec2 leanOffset = vec2(slabH2 * 36.0, -slabH2 * 16.0);
+    vec2 basePosXZ = p.xz - windDrift - leanOffset;
 
-    // Smooth 3D Perlin lateral flow creates organic wind-sculpted curves & overhangs (ZERO chunky primitives!)
+    // Conservative 96x96 L1-cached empty-space reject BEFORE touching 3D Perlin textures!
+    vec4 bounds = texture(uCloudBounds, basePosXZ * INV_WEATHER_SPAN);
+    bool inCirrusBand = bounds.b > 0.095 && p.y > 212.0 && p.y < 296.0;
+    float maxLowY = bounds.a > 0.0 ? (CLOUD_MIN_Y + bounds.a * CLOUD_SPAN_Y) : 0.0;
+
+    if (p.y > maxLowY && !inCirrusBand) {
+      outEmptyClearance = maxLowY > 0.0 ? (p.y - maxLowY) : 40.0;
+      return 0.0;
+    }
+
     vec3 pCoord = (p - vec3(windDrift.x, uTime * 0.18, windDrift.y)) * 0.0052;
     vec4 perlin = texture(uPerlin3D, pCoord);
     vec2 flowWarp = (vec2(perlin.b, perlin.r) - 0.5) * mix(14.0, 44.0, slabH);
-    vec2 leanOffset = vec2(slabH * slabH * 36.0, -slabH * slabH * 16.0);
 
-    vec2 wUv = (p.xz - windDrift - leanOffset + flowWarp) * INV_WEATHER_SPAN;
+    vec2 wUv = (basePosXZ + flowWarp) * INV_WEATHER_SPAN;
     vec4 map = texture(uCloudMap, wUv);
 
-    float lidCov = map.r;      // Continuous rolling Cloud Sea Lid (~80% coverage, ~20% organic sky rifts)
-    float towerElev = map.g;   // Sweeping Perlin cloud mountain ridges & cumulonimbus towers (0..1)
-    float swell = map.b;       // Rolling ocean swell height across the cloud sea (0..1)
-    float cirrus = map.a;      // High stratospheric wispy Perlin cirrus ribbons
+    float lidCov = map.r;
+    float towerElev = map.g;
+    float swell = map.b;
+    float cirrus = map.a;
 
     float density = 0.0;
 
-    // -------------------------------------------------------------------------
     // LAYER 1: THE ROLLING SEA-OF-CLOUDS LID (Y ~ 52m -> 102m)
-    //   Acts as a true atmospheric ceiling from below & an endless sunlit cloud ocean from above!
-    // -------------------------------------------------------------------------
     if (lidCov > 0.02 && p.y < 114.0) {
       float lidBase = CLOUD_MIN_Y + (1.0 - swell) * 11.0;
       float lidTop = 76.0 + swell * 25.0 + towerElev * 16.0;
 
       if (p.y >= lidBase && p.y <= lidTop) {
         float lh = clamp((p.y - lidBase) / max(lidTop - lidBase, 8.0), 0.0, 1.0);
-
-        // Smooth rolling cloud wave profile (sculpted underside billows + sunlit ocean swells on top!)
         float botSoft = smoothstep(0.0, 0.24, lh + (0.5 - perlin.g) * 0.26);
         float topWave = 1.0 - smoothstep(0.50, 1.0, lh + (0.5 - perlin.g) * 0.38);
         float lidProfile = botSoft * topWave;
 
-        // Smooth Perlin-Billow sculpting across the cloud sea (silky rolling waves, never blocky!)
         float seaPerlin = mix(perlin.r, perlin.g, 0.58);
         float lidField = clamp(remap(seaPerlin * lidProfile, 1.0 - lidCov * 0.96, 1.0, 0.0, 1.0), 0.0, 1.0);
 
         if (doDetail && lidField > 0.008) {
           vec3 dCoord = (p - vec3(windDrift.x * 1.2, uTime * 0.35, windDrift.y * 1.2)) * 0.017;
-          vec3 det = texture(uDetail3D, dCoord).rgb;
+          vec2 det = texture(uDetail3D, dCoord).rg;
           float detSmooth = mix(det.r, det.g, 0.55);
-          // Feathery wisps at rift rims, smooth rolling billows on top swells!
           float skin = mix(1.0, 0.22, smoothstep(0.24, 0.72, lidField));
           lidField = clamp(remap(lidField, (1.0 - detSmooth) * mix(0.32, 0.14, lodBias) * skin, 1.0, 0.0, 1.0), 0.0, 1.0);
         }
@@ -486,10 +648,7 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
       }
     }
 
-    // -------------------------------------------------------------------------
     // LAYER 2: TOWERING PERLIN CLOUD MOUNTAINS & CUMULONIMBUS PEAKS (Y ~ 72m -> 295m)
-    //   Rises organically out of the Cloud Sea Lid like sunlit alpine peaks above the ocean!
-    // -------------------------------------------------------------------------
     if (towerElev > 0.03 && p.y >= 68.0) {
       float tBase = 68.0 + (1.0 - swell) * 8.0;
       float tHeight = 32.0 + pow(towerElev, 1.02) * 204.0;
@@ -497,20 +656,14 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
 
       if (p.y >= tBase && p.y <= tTop) {
         float th = clamp((p.y - tBase) / max(tTop - tBase, 12.0), 0.0, 1.0);
-
-        // Smooth mountain rise from the sea -> tapering billowy cliffs -> overhanging anvil crown on tall peaks!
         float riseGrad = smoothstep(0.0, 0.12, th);
         float crownGrad = 1.0 - smoothstep(0.70, 1.0, th);
 
-        // Sweeping anvil shelf flare at the top of colossal Perlin peaks (towerElev > 0.55)
         float isPeak = smoothstep(0.42, 0.86, towerElev);
         float anvilShelf = isPeak * smoothstep(0.62, 0.85, th) * (1.0 - smoothstep(0.87, 1.0, th)) * 0.28;
-        // Organic taper up the ridge so towering peaks feel majestic & vertical
         float ridgeTaper = mix(1.0, 0.62, smoothstep(0.18, 0.76, th)) + anvilShelf;
-
         float effCov = clamp((0.36 + towerElev * 0.66) * ridgeTaper, 0.0, 1.0);
 
-        // Pure 3D Perlin + Billow-Perlin sculpting (flowing sculptural ridges & soft convex billows!)
         float pShape = perlin.r * 0.46 + perlin.g * 0.42 + perlin.a * 0.12;
         float carved = clamp(remap(pShape, (1.0 - perlin.g) * 0.34, 1.0, 0.0, 1.0), 0.0, 1.0);
         carved *= riseGrad * crownGrad;
@@ -519,7 +672,7 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
 
         if (doDetail && tField > 0.008) {
           vec3 dCoord = (p - vec3(windDrift.x * 1.25, uTime * 0.45, windDrift.y * 1.25)) * 0.020;
-          vec3 det = texture(uDetail3D, dCoord).rgb;
+          vec2 det = texture(uDetail3D, dCoord).rg;
           float detMix = mix(det.r, det.g, clamp(th * 1.35, 0.0, 1.0));
           float skin = mix(1.0, 0.26, smoothstep(0.26, 0.74, tField));
           tField = clamp(remap(tField, (1.0 - detMix) * mix(0.36, 0.15, lodBias) * skin, 1.0, 0.0, 1.0), 0.0, 1.0);
@@ -534,12 +687,10 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
       }
     }
 
-    // -------------------------------------------------------------------------
     // LAYER 3: HIGH STRATOSPHERIC PERLIN CIRRUS VEILS (Y ~ 215m -> 295m)
-    //   Delicate, wind-swept feathery wisps floating high over the upper cloud world!
-    // -------------------------------------------------------------------------
     if (cirrus > 0.10 && p.y > 212.0 && p.y < 296.0) {
-      float band = exp(-pow((p.y - 252.0) / 18.0, 2.0));
+      float cd = (p.y - 252.0) * (1.0 / 18.0);
+      float band = exp(-(cd * cd));
       if (band > 0.05) {
         vec3 cCoord = (p - vec3(windDrift.x * 1.8, 0.0, windDrift.y * 1.8)) * vec3(0.0055, 0.030, 0.009);
         float cPerlin = texture(uPerlin3D, cCoord).r;
@@ -555,46 +706,46 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
     return density;
   }
 
-  // 4-step exponentially-spaced sun shadow march (tight 5m surface wave relief + deep tower overhangs!)
-  float marchSunLight(vec3 pos, vec3 sunDir, float lodBias) {
+  // 4-step exponentially-spaced sun shadow march (accelerated by uCloudBounds empty-space skip!)
+  float marchSunLight(vec3 pos, vec3 sunDir, vec2 windDrift, float lodBias, float rayDist) {
     float opticalDepth = 0.0;
-    float dh, dl;
+    float dh, dl, dc;
 
     vec3 sp0 = pos + sunDir * 5.0;
     if (sp0.y <= CLOUD_MAX_Y) {
-      opticalDepth += sampleCloudDensity(sp0, lodBias, lodBias < 0.65, dh, dl) * 6.0;
+      // Micro-detail shadow relief is only >0.5px on screen inside 240m
+      opticalDepth += sampleCloudDensity(sp0, windDrift, lodBias, rayDist < 240.0, dh, dl, dc) * 6.0;
     }
 
-    float steps[3];
-    steps[0] = 17.0;
-    steps[1] = 44.0;
-    steps[2] = 96.0;
+    vec3 sp1 = pos + sunDir * 17.0;
+    if (sp1.y <= CLOUD_MAX_Y) {
+      opticalDepth += sampleCloudDensity(sp1, windDrift, 1.0, false, dh, dl, dc) * 13.0;
+    }
 
-    float weights[3];
-    weights[0] = 13.0;
-    weights[1] = 25.0;
-    weights[2] = 44.0;
+    vec3 sp2 = pos + sunDir * 44.0;
+    if (sp2.y <= CLOUD_MAX_Y) {
+      opticalDepth += sampleCloudDensity(sp2, windDrift, 1.0, false, dh, dl, dc) * 25.0;
+    }
 
-    for (int i = 0; i < 3; i++) {
-      vec3 sp = pos + sunDir * steps[i];
-      if (sp.y > CLOUD_MAX_Y) break;
-      opticalDepth += sampleCloudDensity(sp, 1.0, false, dh, dl) * weights[i];
+    // Beyond 680m, aerial perspective already blends 70-92% skyHaze; skip 4th 96m deep shadow tap
+    if (rayDist < 680.0) {
+      vec3 sp3 = pos + sunDir * 96.0;
+      if (sp3.y <= CLOUD_MAX_Y) {
+        opticalDepth += sampleCloudDensity(sp3, windDrift, 1.0, false, dh, dl, dc) * 44.0;
+      }
     }
     return opticalDepth;
   }
 
   void main() {
-    // 1. Reconstruct world ray
-    vec4 ndc = vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
-    vec4 viewPos = uInvProjection * ndc;
-    vec3 viewDir = normalize(viewPos.xyz / viewPos.w);
-    vec3 rayDir = normalize((uCameraWorld * vec4(viewDir, 0.0)).xyz);
-    vec3 rayOrigin = uCameraWorld[3].xyz;
+    // 1. Vertex-interpolated world ray (zero mat4 multiplies in fragment!)
+    vec3 rayDir = normalize(vRayDir);
+    vec3 rayOrigin = uCameraPos;
 
     // 2. Opaque scene depth (plane, terrain, trees, gold rings stop cloud rays cleanly!)
-    float rawDepth = texture(tSceneDepth, vUv).r;
+    float rawDepth = texture(tSceneDepth, clamp(vUv, 0.0, 1.0)).r;
     float sceneLinearZ = -perspectiveDepthToViewZ(rawDepth, uCameraNear, uCameraFar);
-    float cosFwd = max(dot(rayDir, uCameraForward), 0.05);
+    float cosFwd = max(dot(rayDir, uCamForward), 0.05);
     float sceneRayDist = rawDepth >= 0.9999 ? MAX_RAY_DIST : (sceneLinearZ / cosFwd);
 
     // 3. Analytical horizontal slab intersection with [CLOUD_MIN_Y, CLOUD_MAX_Y]
@@ -608,8 +759,9 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
         return;
       }
     } else {
-      float tMinY = (CLOUD_MIN_Y - rayOrigin.y) / rayDir.y;
-      float tMaxY = (CLOUD_MAX_Y - rayOrigin.y) / rayDir.y;
+      float invDirY = 1.0 / rayDir.y;
+      float tMinY = (CLOUD_MIN_Y - rayOrigin.y) * invDirY;
+      float tMaxY = (CLOUD_MAX_Y - rayOrigin.y) * invDirY;
       float tNear = min(tMinY, tMaxY);
       float tFar = max(tMinY, tMaxY);
       if (tFar < 0.0 || tNear > tEnd) {
@@ -627,50 +779,23 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
       return;
     }
 
-    // 4. Radiant dual-world lighting palette:
-    //    - Inviting luminous silver-white/pastel underside when viewed from the valley below
-    //    - Blazing snow-white & golden sunlit cloud-ocean swells + crisp azure/violet cloud-mountain
-    //      shadows when soaring in the new world ABOVE the cloud lid!
-    vec3 sunDir = normalize(uSunDirection);
-    float cosTheta = dot(rayDir, sunDir);
+    // 4. Phase function & horizon aerial perspective haze
+    float cosTheta = dot(rayDir, uSunDirection);
     float phase = mix(hgPhase(cosTheta, 0.72), hgPhase(cosTheta, -0.25), 0.30);
 
-    float isNight = smoothstep(0.55, 0.22, dot(uCloudTop, vec3(0.299, 0.587, 0.114)));
-
-    // Brilliant sunlit snow-white & warm gold crests (balanced with soft highlight shoulder so swells never blow out!)
-    vec3 sunCol = mix(
-      uSunLightColor * mix(1.18, 1.32, uAboveClouds) + vec3(0.08, 0.08, 0.06),
-      uSunColor * 0.92,
-      isNight * 0.72
-    );
-
-    // Clean luminous atmospheric shadows (airy cerulean/periwinkle troughs, inviting silvery underside!)
-    vec3 deepShadowCol = mix(
-      mix(uMidColor * 0.64, uShadowTint * 0.56, 0.34),
-      uCloudBelly * 0.72,
-      0.24
-    );
-    vec3 upperAmbientCol = mix(
-      mix(uMidColor * 0.78, uCloudTop * 0.92, 0.62),
-      uCloudBelly * 0.84,
-      0.16
-    );
-    // Warm sunlit horizon rim glow skimming the cloud sea & lower ridges
-    vec3 warmBounceCol = mix(uHorizonBlush, uSunColor, 0.58) * mix(1.18, 0.45, isNight);
-
-    // Match upper sky horizon seamlessly (including above-clouds golden cloud-sea horizon!)
     float rayH = clamp(rayDir.y, -0.25, 1.0);
     vec3 skyHaze = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, rayH));
     skyHaze = mix(skyHaze, uZenithColor, smoothstep(0.20, 0.78, rayH));
-    skyHaze = mix(skyHaze, uHorizonBlush, exp(-pow((rayH - 0.11) * 4.8, 2.0)) * 0.40);
+    float blushD = (rayH - 0.11) * 4.8;
+    skyHaze = mix(skyHaze, uHorizonBlush, exp(-(blushD * blushD)) * 0.40);
     float hVeil = 1.0 - smoothstep(-0.01, 0.11, rayH);
     hVeil = hVeil * hVeil * (3.0 - 2.0 * hVeil);
     skyHaze = mix(skyHaze, uHorizonFogColor, hVeil);
 
-    // 5. Two-level adaptive surface-refining raymarcher:
-    //    Coarse cruise steps fly across clear sky -> snaps back & refines tightly upon hitting cloud surface!
+    // 5. Adaptive surface-refining raymarcher with empty-space acceleration
+    vec2 windDrift = vec2(uTime * 1.10, uTime * 0.34);
     int maxSteps = int(uQualitySteps);
-    float jitter = ign(gl_FragCoord.xy);
+    float jitter = fract(ign(gl_FragCoord.xy) + uTemporalJitter);
     float marchRange = tEnd - tStart;
 
     float fineBase = max(2.8, min(8.0, marchRange / max(uQualitySteps * 0.95, 18.0)));
@@ -684,6 +809,11 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
     float opaqueDist = -1.0;
     bool inCloud = false;
 
+    float powderBlend = clamp(1.0 - cosTheta, 0.0, 1.0) * 0.42;
+    float phaseMul = 0.56 + phase * 1.42;
+    float canyonCos = 0.5 + 0.5 * clamp(cosTheta, 0.0, 1.0);
+    float belowLidFactor = 1.0 - uAboveClouds;
+
     for (int i = 0; i < 64; i++) {
       if (i >= maxSteps || t >= tEnd || transmittance < 0.02) break;
 
@@ -695,9 +825,10 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
       float lodBias = smoothstep(180.0, 760.0, t);
       float hFrac;
       float isLid;
-      float density = sampleCloudDensity(pos, lodBias, t < 580.0, hFrac, isLid);
+      float emptyClearance;
+      float density = sampleCloudDensity(pos, windDrift, lodBias, t < 440.0, hFrac, isLid, emptyClearance);
 
-      // Surface refinement: when coarse cruise hits a cloud boundary, step back half a step & switch to fine!
+      // Surface refinement: when coarse cruise hits a cloud boundary, step back & switch to fine!
       if (!inCloud && density > 0.0008) {
         inCloud = true;
         t = max(tStart, t - stepLen * 0.45);
@@ -708,32 +839,26 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
       }
 
       if (density > 0.0006) {
-        // Soft see-through thinning right around camera & plane when plunging THROUGH the cloud lid!
         float nearThin = mix(0.14, 1.0, smoothstep(2.5, 24.0, t));
         float effDensity = density * nearThin;
 
-        // 4-step sun shadow march + multi-scattering + Beer-powder wave contrast
-        float sunDepth = marchSunLight(pos, sunDir, lodBias);
+        float sunDepth = marchSunLight(pos, uSunDirection, windDrift, lodBias, t);
         float beerDirect = exp(-sunDepth * 1.15);
         float beerMulti = exp(-sunDepth * 0.28) * 0.42;
         float energy = max(beerDirect, beerMulti);
 
-        // Luminous sky-bounce on cloud lid underside (keeps valley bright, crisp & inviting looking up!)
-        float underBounce = isLid * (1.0 - smoothstep(0.0, 0.36, hFrac)) * (1.0 - uAboveClouds) * 0.34;
+        float underBounce = isLid * (1.0 - smoothstep(0.0, 0.36, hFrac)) * belowLidFactor * 0.34;
         float powder = 1.0 - 0.65 * exp(-effDensity * stepLen * 2.4);
-        float sunScatter = (energy + underBounce) * mix(1.0, powder * 1.38, clamp(1.0 - cosTheta, 0.0, 1.0) * 0.42);
-        sunScatter *= (0.56 + phase * 1.42);
+        float sunScatter = (energy + underBounce) * mix(1.0, powder * 1.38, powderBlend) * phaseMul;
 
-        // Sculptural sunlit wave sheen on top of the Cloud Sea when viewing from ABOVE
         float seaTopGleam = isLid * smoothstep(0.32, 0.68, hFrac) * uAboveClouds * (0.08 + 0.16 * energy);
 
-        vec3 ambient = mix(deepShadowCol, upperAmbientCol, smoothstep(0.04, 0.84, hFrac));
-        float canyonGlow = (1.0 - smoothstep(0.06, 0.70, hFrac)) * (0.28 + 0.72 * energy) * (0.5 + 0.5 * clamp(cosTheta, 0.0, 1.0));
-        ambient = mix(ambient, warmBounceCol, canyonGlow * 0.38);
+        vec3 ambient = mix(uDeepShadowCol, uUpperAmbientCol, smoothstep(0.04, 0.84, hFrac));
+        float canyonGlow = (1.0 - smoothstep(0.06, 0.70, hFrac)) * (0.28 + 0.72 * energy) * canyonCos;
+        ambient = mix(ambient, uWarmBounceCol, canyonGlow * 0.38);
 
-        vec3 sampleColor = ambient * mix(0.54, 0.86, hFrac) + sunCol * (sunScatter + seaTopGleam);
+        vec3 sampleColor = ambient * mix(0.54, 0.86, hFrac) + uSunCol * (sunScatter + seaTopGleam);
 
-        // Seamless distant aerial perspective out to 1200m (endless sea of clouds to the horizon!)
         float aerial = smoothstep(260.0, 1120.0, t);
         aerial = aerial * aerial * (3.0 - 2.0 * aerial);
         sampleColor = mix(sampleColor, skyHaze, aerial * 0.92);
@@ -753,6 +878,9 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
         if (opaqueDist < 0.0 && transmittance < 0.40) {
           opaqueDist = t + stepLen * 0.5;
         }
+      } else if (!inCloud && emptyClearance > 14.0) {
+        // Guaranteed empty sky well above local cloud ceiling: stride 1.45x faster!
+        t += stepLen * 0.45;
       }
 
       t += stepLen;
@@ -767,8 +895,6 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
       ndcDepth = clamp(viewZToPerspectiveDepth(repViewZ, uCameraNear, uCameraFar), 0.0, 1.0);
     }
 
-    // Soft highlight shoulder prevents blazing sunlit cloud swells from clipping to flat white,
-    // preserving crisp sculptural Perlin wave detail everywhere before sRGB encoding!
     vec3 unpremul = opacity > 0.002 ? (accumLight / opacity) : vec3(0.0);
     vec3 toned = unpremul / (vec3(1.0) + max(unpremul - vec3(0.65), vec3(0.0)) * 0.75);
     vec3 srgbCol = pow(clamp(toned, 0.0, 1.0), vec3(1.0 / 2.2));
@@ -777,7 +903,137 @@ const RAYMARCH_FRAG_GLSL3 = /* glsl */ `
   }
 `;
 
-// Pass 3A: Crisp 5-Tap Sub-Texel Cloud Composite onto sceneRT (sharp Perlin swells, zero IGN grain!)
+// Pass 2B: 2x2 Temporal Reprojection & Spatial Denoise Resolve (at 0.60x cloudRT resolution)
+// Reconstructs crisp noise-free Perlin clouds from 1/4-pixel raymarched samples using exact
+// camera-motion reprojection, wind compensation, 3x3 neighborhood clamping, and scissor/depth guards.
+const TEMPORAL_RESOLVE_FRAG_GLSL3 = /* glsl */ `
+  precision highp float;
+  #include <packing>
+
+  layout(location = 0) out vec4 pc_fragColor;
+  layout(location = 1) out vec4 pc_fragDepth;
+
+  uniform sampler2D tQuarterColor;
+  uniform sampler2D tQuarterDepth;
+  uniform sampler2D tPrevColor;
+  uniform sampler2D tPrevDepth;
+
+  uniform ivec2 uQuarterSize;
+  uniform ivec2 uQuarterValidY;
+  uniform vec2 uQuarterValidV;
+  uniform ivec2 uSubpixelOffset;
+  uniform vec2 uPrevValidV;
+  uniform float uHistoryValid;
+  uniform vec3 uCameraPos;
+  uniform vec3 uCamForward;
+  uniform float uCameraNear;
+  uniform float uCameraFar;
+  uniform mat4 uPrevViewProj;
+  uniform vec3 uWindDelta;
+
+  in vec2 vUv;
+  in vec3 vRayDir;
+
+  void main() {
+    ivec2 pix = ivec2(gl_FragCoord.xy);
+    ivec2 sub = pix & 1;
+    ivec2 qMin = ivec2(0, uQuarterValidY.x);
+    ivec2 qMax = ivec2(uQuarterSize.x - 1, uQuarterValidY.y);
+    ivec2 qPix = clamp(pix >> 1, qMin, qMax);
+    bool isFresh = (sub.x == uSubpixelOffset.x) && (sub.y == uSubpixelOffset.y);
+
+    // Sample fresh 3x3 neighborhood in the compact quarter-res buffer for tight anti-ghosting clamp
+    vec4 centerQ = texelFetch(tQuarterColor, qPix, 0);
+    float centerDepth = unpackRGBAToDepth(texelFetch(tQuarterDepth, qPix, 0));
+
+    vec4 cMin = centerQ;
+    vec4 cMax = centerQ;
+    float minDepth = centerDepth;
+
+    for (int oy = -1; oy <= 1; oy++) {
+      for (int ox = -1; ox <= 1; ox++) {
+        if (ox == 0 && oy == 0) continue;
+        ivec2 np = clamp(qPix + ivec2(ox, oy), qMin, qMax);
+        vec4 nc = texelFetch(tQuarterColor, np, 0);
+        cMin = min(cMin, nc);
+        cMax = max(cMax, nc);
+        if (abs(ox) + abs(oy) == 1) {
+          float nd = unpackRGBAToDepth(texelFetch(tQuarterDepth, np, 0));
+          minDepth = min(minDepth, nd);
+        }
+      }
+    }
+
+    // Smooth spatial bilinear fallback for disoccluded / first-frame pixels
+    vec2 qUv = vec2(vUv.x, clamp(vUv.y, uQuarterValidV.x, uQuarterValidV.y));
+    vec4 spatialCol = texture(tQuarterColor, qUv);
+    float outDepth = centerDepth < 0.999 ? centerDepth : minDepth;
+
+    if (uHistoryValid < 0.5) {
+      vec4 initCol = isFresh ? centerQ : spatialCol;
+      pc_fragColor = initCol;
+      pc_fragDepth = packDepthToRGBA(initCol.a >= 0.006 ? outDepth : 1.0);
+      return;
+    }
+
+    // Reproject cloud world position (accounting for slow wind drift) into previous frame
+    vec3 rayDir = normalize(vRayDir);
+    float cosFwd = max(dot(rayDir, uCamForward), 0.05);
+    float repDist = 900.0;
+    if (outDepth < 0.999) {
+      float linZ = -perspectiveDepthToViewZ(outDepth, uCameraNear, uCameraFar);
+      repDist = clamp(linZ / cosFwd, 12.0, 1200.0);
+    }
+
+    vec3 prevWorldPos = uCameraPos + rayDir * repDist - uWindDelta;
+    vec4 prevClip = uPrevViewProj * vec4(prevWorldPos, 1.0);
+    vec2 prevUv = (prevClip.xy / max(prevClip.w, 0.0001)) * 0.5 + 0.5;
+
+    bool inPrevBounds =
+      prevClip.w > 0.0 &&
+      prevUv.x >= 0.0 && prevUv.x <= 1.0 &&
+      prevUv.y >= uPrevValidV.x && prevUv.y <= uPrevValidV.y;
+
+    if (!inPrevBounds) {
+      vec4 fallbackCol = isFresh ? centerQ : spatialCol;
+      pc_fragColor = fallbackCol;
+      pc_fragDepth = packDepthToRGBA(fallbackCol.a >= 0.006 ? outDepth : 1.0);
+      return;
+    }
+
+    vec4 prevCol = texture(tPrevColor, prevUv);
+    float prevDepth = unpackRGBAToDepth(texture(tPrevDepth, prevUv));
+
+    // Clamp history tightly to fresh 3x3 neighborhood to eliminate ghosting & plane-wake trails
+    vec4 clampedPrev = clamp(prevCol, cMin, cMax);
+
+    vec4 resolvedCol;
+    float resolvedDepth;
+    if (isFresh) {
+      // Freshly raymarched sub-pixel: blend smoothly to eliminate IGN grain, snap on fast disocclusion
+      float alphaJump = abs(centerQ.a - prevCol.a);
+      float blendFresh = mix(0.42, 0.92, smoothstep(0.10, 0.35, alphaJump));
+      resolvedCol = mix(clampedPrev, centerQ, blendFresh);
+      resolvedDepth = centerDepth < 0.999 ? centerDepth : outDepth;
+    } else {
+      // Non-updated sub-pixel: preserve high-res reprojected detail unless strongly disoccluded
+      float disocc = abs(prevCol.a - spatialCol.a);
+      float fallbackMix = smoothstep(0.28, 0.58, disocc);
+      resolvedCol = mix(clampedPrev, spatialCol, fallbackMix);
+      resolvedDepth = (fallbackMix < 0.5 && prevDepth < 0.999) ? prevDepth : outDepth;
+    }
+
+    // Pre-dilated depth guarantee so single-tap Pass 3A never needs a 4-tap depth fallback!
+    if (resolvedCol.a >= 0.006 && resolvedDepth >= 0.999) {
+      resolvedDepth = minDepth;
+    }
+
+    pc_fragColor = resolvedCol;
+    pc_fragDepth = packDepthToRGBA(resolvedCol.a >= 0.006 ? resolvedDepth : 1.0);
+  }
+`;
+
+// Pass 3A: Single-Tap Bilinear Cloud Composite onto sceneRT (depth-tested against opaque world!)
 const COMPOSITE_COLOR_FRAG_GLSL3 = /* glsl */ `
   precision highp float;
   #include <packing>
@@ -786,39 +1042,21 @@ const COMPOSITE_COLOR_FRAG_GLSL3 = /* glsl */ `
 
   uniform sampler2D tCloudColor;
   uniform sampler2D tCloudDepth;
-  uniform vec2 uCloudTexel;
+  uniform vec2 uValidV;
   in vec2 vUv;
 
-  vec4 sampleCleanCloud(vec2 uv) {
-    vec2 h = uCloudTexel * 0.62;
-    vec4 c0 = texture(tCloudColor, uv);
-    vec4 c1 = texture(tCloudColor, uv + vec2(h.x, h.y));
-    vec4 c2 = texture(tCloudColor, uv + vec2(-h.x, h.y));
-    vec4 c3 = texture(tCloudColor, uv + vec2(h.x, -h.y));
-    vec4 c4 = texture(tCloudColor, uv + vec2(-h.x, -h.y));
-    return c0 * 0.36 + (c1 + c2 + c3 + c4) * 0.16;
-  }
-
   void main() {
-    vec4 cloud = sampleCleanCloud(vUv);
+    vec2 uv = vec2(vUv.x, clamp(vUv.y, uValidV.x, uValidV.y));
+    vec4 cloud = texture(tCloudColor, uv);
     if (cloud.a < 0.006) discard;
 
-    float cloudNdcZ = unpackRGBAToDepth(texture(tCloudDepth, vUv));
-    if (cloudNdcZ >= 0.999) {
-      float dR = unpackRGBAToDepth(texture(tCloudDepth, vUv + vec2(uCloudTexel.x, 0.0)));
-      float dL = unpackRGBAToDepth(texture(tCloudDepth, vUv - vec2(uCloudTexel.x, 0.0)));
-      float dU = unpackRGBAToDepth(texture(tCloudDepth, vUv + vec2(0.0, uCloudTexel.y)));
-      float dD = unpackRGBAToDepth(texture(tCloudDepth, vUv - vec2(0.0, uCloudTexel.y)));
-      cloudNdcZ = min(min(dR, dL), min(dU, dD));
-    }
-    gl_FragDepth = cloudNdcZ;
-
+    gl_FragDepth = unpackRGBAToDepth(texture(tCloudDepth, uv));
     pc_fragColor = cloud;
   }
 `;
 
-// Pass 3B: Dense Cloud Depth Injection into sceneRT.depthTexture (occludes Pass 4 FX behind cloud lid & peaks!)
-// Uses the exact same 5-tap opacity with threshold 0.62 so Pass 3A's outA (<= 0.38 < 0.5) ALWAYS suppresses dark ink dots!
+// Pass 3B: Single-Tap Dense Cloud Depth Injection into sceneRT.depthTexture
+// Uses identical threshold (0.62) so Pass 3A's outA (<= 0.38 < 0.5) ALWAYS suppresses dark ink dots!
 const COMPOSITE_DEPTH_FRAG_GLSL3 = /* glsl */ `
   precision highp float;
   #include <packing>
@@ -827,19 +1065,18 @@ const COMPOSITE_DEPTH_FRAG_GLSL3 = /* glsl */ `
 
   uniform sampler2D tCloudColor;
   uniform sampler2D tCloudDepth;
-  uniform vec2 uCloudTexel;
+  uniform vec2 uValidV;
   in vec2 vUv;
 
   void main() {
-    vec2 h = uCloudTexel * 0.62;
-    float a = texture(tCloudColor, vUv).a * 0.36
-            + (texture(tCloudColor, vUv + vec2(h.x, h.y)).a +
-               texture(tCloudColor, vUv + vec2(-h.x, h.y)).a +
-               texture(tCloudColor, vUv + vec2(h.x, -h.y)).a +
-               texture(tCloudColor, vUv + vec2(-h.x, -h.y)).a) * 0.16;
+    vec2 uv = vec2(vUv.x, clamp(vUv.y, uValidV.x, uValidV.y));
+    float d = unpackRGBAToDepth(texture(tCloudDepth, uv));
+    if (d >= 0.9999) discard;
+
+    float a = texture(tCloudColor, uv).a;
     if (a < 0.62) discard;
 
-    gl_FragDepth = unpackRGBAToDepth(texture(tCloudDepth, vUv));
+    gl_FragDepth = d;
     pc_fragColor = vec4(0.0);
   }
 `;
@@ -856,26 +1093,44 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
   const detailTex = createPerlinDetail3DTexture(32);
   const landscape = createPerlinCloudLandscape(384);
 
-  // Sharper resolution (0.60x hardware / 0.45x software) + two-level surface refinement for crisp, non-chunky Perlin swells!
   const cloudScale = isSoftwareGpu ? 0.45 : 0.60;
   const qualitySteps = isSoftwareGpu ? 38.0 : 52.0;
 
   const size = new THREE.Vector2();
   renderer.getDrawingBufferSize(size);
-  const cw = Math.max(2, Math.floor(size.x * cloudScale));
-  const ch = Math.max(2, Math.floor(size.y * cloudScale));
+  let cw = Math.max(2, Math.floor(size.x * cloudScale) & ~1);
+  let ch = Math.max(2, Math.floor(size.y * cloudScale) & ~1);
+  let qw = Math.max(1, cw >> 1);
+  let qh = Math.max(1, ch >> 1);
 
-  const cloudRT = new THREE.WebGLRenderTarget(cw, ch, {
-    count: 2,
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
-    format: THREE.RGBAFormat,
-    type: THREE.UnsignedByteType,
-    depthBuffer: false,
-    stencilBuffer: false,
-  });
-  cloudRT.textures[1].minFilter = THREE.NearestFilter;
-  cloudRT.textures[1].magFilter = THREE.NearestFilter;
+  function createCloudMRT(w, h) {
+    const rt = new THREE.WebGLRenderTarget(w, h, {
+      count: 2,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+    rt.textures[1].minFilter = THREE.NearestFilter;
+    rt.textures[1].magFilter = THREE.NearestFilter;
+    return rt;
+  }
+
+  // Quarter-pixel raymarch target (1/4 pixel count of cloudRT!) + ping-pong resolved history targets
+  const quarterRT = createCloudMRT(qw, qh);
+  const historyRTs = [createCloudMRT(cw, ch), createCloudMRT(cw, ch)];
+  let historyIdx = 0;
+  let frameIndex = 0;
+  let historyValid = false;
+  let prevValidVMin = 2.0;
+  let prevValidVMax = -1.0;
+  let lastCloudTime = 0;
+
+  const prevCamPos = new THREE.Vector3();
+  const prevViewProj = new THREE.Matrix4();
+  const currViewProj = new THREE.Matrix4();
 
   const fsGeo = new THREE.BufferGeometry();
   fsGeo.setAttribute(
@@ -886,36 +1141,51 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
 
   const fsCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
+  const camForward = new THREE.Vector3(0, 0, -1);
+  const camRight = new THREE.Vector3(1, 0, 0);
+  const camUp = new THREE.Vector3(0, 1, 0);
+  const camRightTan = new THREE.Vector3(1, 0, 0);
+  const camUpTan = new THREE.Vector3(0, 1, 0);
+  const camPosScratch = new THREE.Vector3();
+
+  // CPU-precomputed per-frame lighting colors (zero per-pixel recomputation!)
+  const preSunCol = new THREE.Color();
+  const preDeepShadowCol = new THREE.Color();
+  const preUpperAmbientCol = new THREE.Color();
+  const preWarmBounceCol = new THREE.Color();
+
   const raymarchUniforms = {
     tSceneDepth: { value: null },
     uCloudMap: { value: landscape.tex },
+    uCloudBounds: { value: landscape.boundsTex },
     uPerlin3D: { value: perlinTex },
     uDetail3D: { value: detailTex },
-    uInvProjection: { value: new THREE.Matrix4() },
-    uCameraWorld: { value: new THREE.Matrix4() },
-    uCameraForward: { value: new THREE.Vector3(0, 0, -1) },
+    uCameraPos: { value: camPosScratch },
+    uCamForward: { value: camForward },
+    uCamRightTan: { value: camRightTan },
+    uCamUpTan: { value: camUpTan },
+    uSubpixelUvOffset: { value: new THREE.Vector2(0, 0) },
     uCameraNear: { value: 0.6 },
-    uCameraFar: { value: 1500.0 },
-    uCloudResolution: { value: new THREE.Vector2(cw, ch) },
+    uCameraFar: { value: 1800.0 },
     uTime: sharedUniforms.uTime,
     uQualitySteps: { value: qualitySteps },
     uAboveClouds: sharedUniforms.uAboveClouds,
+    uTemporalJitter: { value: 0.0 },
     uSunDirection: { value: atmosphere.sunDirection.clone() },
-    uSunColor: { value: atmosphere.sunColor.clone() },
-    uSunLightColor: sharedUniforms.uSunColor,
+    uSunCol: { value: preSunCol },
+    uDeepShadowCol: { value: preDeepShadowCol },
+    uUpperAmbientCol: { value: preUpperAmbientCol },
+    uWarmBounceCol: { value: preWarmBounceCol },
     uZenithColor: { value: atmosphere.skyZenith.clone() },
     uMidColor: { value: atmosphere.skyMid.clone() },
     uHorizonColor: { value: atmosphere.skyHorizon.clone() },
     uHorizonBlush: { value: atmosphere.horizonBlush.clone() },
     uHorizonFogColor: sharedUniforms.uHorizonFogColor,
-    uShadowTint: sharedUniforms.uShadowTint,
-    uCloudTop: { value: atmosphere.cloudTop.clone() },
-    uCloudBelly: { value: atmosphere.cloudBelly.clone() },
   };
 
   const raymarchMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
-    vertexShader: FULLSCREEN_VERT_GLSL3,
+    vertexShader: RAY_VERT_GLSL3,
     fragmentShader: RAYMARCH_FRAG_GLSL3,
     uniforms: raymarchUniforms,
     depthTest: false,
@@ -926,16 +1196,50 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
   raymarchMesh.frustumCulled = false;
   raymarchScene.add(raymarchMesh);
 
-  const compositeColorUniforms = {
-    tCloudColor: { value: cloudRT.textures[0] },
-    tCloudDepth: { value: cloudRT.textures[1] },
-    uCloudTexel: { value: new THREE.Vector2(1 / cw, 1 / ch) },
+  const resolveUniforms = {
+    tQuarterColor: { value: quarterRT.textures[0] },
+    tQuarterDepth: { value: quarterRT.textures[1] },
+    tPrevColor: { value: historyRTs[0].textures[0] },
+    tPrevDepth: { value: historyRTs[0].textures[1] },
+    uQuarterSize: { value: new THREE.Vector2(qw, qh) },
+    uQuarterValidY: { value: new THREE.Vector2(0, qh - 1) },
+    uQuarterValidV: { value: new THREE.Vector2(0.0, 1.0) },
+    uSubpixelOffset: { value: new THREE.Vector2(0, 0) },
+    uPrevValidV: { value: new THREE.Vector2(2.0, -1.0) },
+    uHistoryValid: { value: 0.0 },
+    uCameraPos: { value: camPosScratch },
+    uCamForward: { value: camForward },
+    uCamRightTan: { value: camRightTan },
+    uCamUpTan: { value: camUpTan },
+    uSubpixelUvOffset: { value: new THREE.Vector2(0, 0) },
+    uCameraNear: { value: 0.6 },
+    uCameraFar: { value: 1800.0 },
+    uPrevViewProj: { value: prevViewProj },
+    uWindDelta: { value: new THREE.Vector3(0, 0, 0) },
+  };
+  const resolveMat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: RAY_VERT_GLSL3,
+    fragmentShader: TEMPORAL_RESOLVE_FRAG_GLSL3,
+    uniforms: resolveUniforms,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const resolveScene = new THREE.Scene();
+  const resolveMesh = new THREE.Mesh(fsGeo, resolveMat);
+  resolveMesh.frustumCulled = false;
+  resolveScene.add(resolveMesh);
+
+  const compositeUniforms = {
+    tCloudColor: { value: historyRTs[0].textures[0] },
+    tCloudDepth: { value: historyRTs[0].textures[1] },
+    uValidV: { value: new THREE.Vector2(0.0, 1.0) },
   };
   const compositeColorMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: FULLSCREEN_VERT_GLSL3,
     fragmentShader: COMPOSITE_COLOR_FRAG_GLSL3,
-    uniforms: compositeColorUniforms,
+    uniforms: compositeUniforms,
     transparent: true,
     depthTest: true,
     depthWrite: false,
@@ -955,7 +1259,7 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
     glslVersion: THREE.GLSL3,
     vertexShader: FULLSCREEN_VERT_GLSL3,
     fragmentShader: COMPOSITE_DEPTH_FRAG_GLSL3,
-    uniforms: compositeColorUniforms,
+    uniforms: compositeUniforms,
     transparent: false,
     colorWrite: false,
     depthTest: true,
@@ -967,8 +1271,9 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
   compositeDepthMesh.frustumCulled = false;
   compositeDepthScene.add(compositeDepthMesh);
 
-  const _camForward = new THREE.Vector3();
   const mistColorScratch = new THREE.Color('#ffffff');
+  const _sampleCamOut = { inside: 0, lift: 0 };
+  const _samplePlaneOut = { inside: 0, lift: 0 };
   let smoothImmersion = 0;
 
   const cloudFieldState = {
@@ -978,9 +1283,11 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
     mistColor: mistColorScratch,
   };
 
-  function sampleLandscapeCPU(wx, wy, wz, elapsedTime) {
+  function sampleLandscapeCPU(wx, wy, wz, elapsedTime, out) {
     if (wy < CLOUD_MIN_Y - 12 || wy > CLOUD_MAX_Y + 12) {
-      return { inside: 0, lift: 0 };
+      out.inside = 0;
+      out.lift = 0;
+      return out;
     }
     const slabH = Math.max(0, Math.min(1, (wy - CLOUD_MIN_Y) / (CLOUD_MAX_Y - CLOUD_MIN_Y)));
     const windX = elapsedTime * 1.10 + slabH * slabH * 36.0;
@@ -1003,7 +1310,6 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
     let inside = 0;
     let lift = 0;
 
-    // 1. Inside the Cloud Sea Lid (soft vapor immersion + gentle upward cushion!)
     if (lid > 0.08 && wy >= lidBase && wy <= lidTop) {
       const lh = (wy - lidBase) / Math.max(8, lidTop - lidBase);
       const env = Math.sin(Math.max(0, Math.min(1, lh)) * Math.PI);
@@ -1011,13 +1317,11 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
       lift = Math.max(lift, lid * 0.42);
     }
 
-    // 2. Cloud-Sea Wave Surfing Cushion right above the rolling ocean of clouds!
     if (lid > 0.18 && wy > lidTop - 6 && wy < lidTop + 26) {
       const prox = 1.0 - Math.max(0, wy - lidTop) / 26.0;
       lift = Math.max(lift, lid * prox * 0.48);
     }
 
-    // 3. Towering Perlin Cloud Mountains (strong buoyant convective updrafts for vertical sky play!)
     if (tower > 0.06 && wy >= 68) {
       const tTop = Math.min(CLOUD_MAX_Y - 6, 72 + 32 + Math.pow(tower, 1.02) * 204.0);
       if (wy <= tTop + 14) {
@@ -1028,66 +1332,274 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
       }
     }
 
-    return { inside, lift };
+    out.inside = inside;
+    out.lift = lift;
+    return out;
+  }
+
+  function syncLightingPalette(currentAtmo, aboveSmooth) {
+    const ct = currentAtmo.cloudTop;
+    const cb = currentAtmo.cloudBelly;
+    const mid = currentAtmo.skyMid;
+    const sh = currentAtmo.shadowTint;
+    const sl = currentAtmo.sunLightColor;
+    const sc = currentAtmo.sunColor;
+    const hb = currentAtmo.horizonBlush;
+
+    const ctLum = ct.r * 0.299 + ct.g * 0.587 + ct.b * 0.114;
+    const nightT = Math.max(0, Math.min(1, (0.55 - ctLum) / (0.55 - 0.22)));
+    const isNight = nightT * nightT * (3.0 - 2.0 * nightT);
+
+    // sunCol
+    const sunMul = 1.18 + (1.32 - 1.18) * aboveSmooth;
+    const dayR = sl.r * sunMul + 0.08;
+    const dayG = sl.g * sunMul + 0.08;
+    const dayB = sl.b * sunMul + 0.06;
+    const nightMix = isNight * 0.72;
+    preSunCol.setRGB(
+      dayR + (sc.r * 0.92 - dayR) * nightMix,
+      dayG + (sc.g * 0.92 - dayG) * nightMix,
+      dayB + (sc.b * 0.92 - dayB) * nightMix
+    );
+
+    // deepShadowCol
+    const dsR = mid.r * 0.64 * 0.66 + sh.r * 0.56 * 0.34;
+    const dsG = mid.g * 0.64 * 0.66 + sh.g * 0.56 * 0.34;
+    const dsB = mid.b * 0.64 * 0.66 + sh.b * 0.56 * 0.34;
+    preDeepShadowCol.setRGB(
+      dsR * 0.76 + cb.r * 0.72 * 0.24,
+      dsG * 0.76 + cb.g * 0.72 * 0.24,
+      dsB * 0.76 + cb.b * 0.72 * 0.24
+    );
+
+    // upperAmbientCol
+    const uaR = mid.r * 0.78 * 0.38 + ct.r * 0.92 * 0.62;
+    const uaG = mid.g * 0.78 * 0.38 + ct.g * 0.92 * 0.62;
+    const uaB = mid.b * 0.78 * 0.38 + ct.b * 0.92 * 0.62;
+    preUpperAmbientCol.setRGB(
+      uaR * 0.84 + cb.r * 0.84 * 0.16,
+      uaG * 0.84 + cb.g * 0.84 * 0.16,
+      uaB * 0.84 + cb.b * 0.84 * 0.16
+    );
+
+    // warmBounceCol
+    const wbMul = 1.18 + (0.45 - 1.18) * isNight;
+    preWarmBounceCol.setRGB(
+      (hb.r * 0.42 + sc.r * 0.58) * wbMul,
+      (hb.g * 0.42 + sc.g * 0.58) * wbMul,
+      (hb.b * 0.42 + sc.b * 0.58) * wbMul
+    );
   }
 
   function update(dt, playerPos, currentAtmo, cameraPos = playerPos) {
     raymarchUniforms.uSunDirection.value.copy(currentAtmo.sunDirection);
-    raymarchUniforms.uSunColor.value.copy(currentAtmo.sunColor);
     raymarchUniforms.uZenithColor.value.copy(currentAtmo.skyZenith);
     raymarchUniforms.uMidColor.value.copy(currentAtmo.skyMid);
     raymarchUniforms.uHorizonColor.value.copy(currentAtmo.skyHorizon);
     raymarchUniforms.uHorizonBlush.value.copy(currentAtmo.horizonBlush);
-    raymarchUniforms.uCloudTop.value.copy(currentAtmo.cloudTop);
-    raymarchUniforms.uCloudBelly.value.copy(currentAtmo.cloudBelly);
 
     const tNow = sharedUniforms.uTime.value;
     const refPos = cameraPos || playerPos;
-
-    // Read shared "above the cloud lid" transition factor (74m -> 118m)
     const aboveSmooth = sharedUniforms.uAboveClouds.value;
 
-    const camSample = sampleLandscapeCPU(refPos.x, refPos.y, refPos.z, tNow);
-    const planeSample = sampleLandscapeCPU(playerPos.x, playerPos.y, playerPos.z, tNow);
+    syncLightingPalette(currentAtmo, aboveSmooth);
+
+    sampleLandscapeCPU(refPos.x, refPos.y, refPos.z, tNow, _sampleCamOut);
+    sampleLandscapeCPU(playerPos.x, playerPos.y, playerPos.z, tNow, _samplePlaneOut);
 
     const immBlend = dt > 0 ? 1 - Math.exp(-4.5 * dt) : 1.0;
-    smoothImmersion += (camSample.inside * 0.44 - smoothImmersion) * immBlend;
+    smoothImmersion += (_sampleCamOut.inside * 0.44 - smoothImmersion) * immBlend;
     cloudFieldState.immersion = smoothImmersion;
-    cloudFieldState.lift = planeSample.lift;
+    cloudFieldState.lift = _samplePlaneOut.lift;
     cloudFieldState.aboveClouds = aboveSmooth;
     mistColorScratch.copy(currentAtmo.cloudTop).lerp(currentAtmo.sunLightColor, 0.28);
 
     return cloudFieldState;
   }
 
+  function invalidateHistory() {
+    historyValid = false;
+    prevValidVMin = 2.0;
+    prevValidVMax = -1.0;
+  }
+
   function resize(fullW, fullH) {
-    const w = Math.max(2, Math.floor(fullW * cloudScale));
-    const h = Math.max(2, Math.floor(fullH * cloudScale));
-    cloudRT.setSize(w, h);
-    raymarchUniforms.uCloudResolution.value.set(w, h);
-    compositeColorUniforms.uCloudTexel.value.set(1 / w, 1 / h);
+    cw = Math.max(2, Math.floor(fullW * cloudScale) & ~1);
+    ch = Math.max(2, Math.floor(fullH * cloudScale) & ~1);
+    qw = Math.max(1, cw >> 1);
+    qh = Math.max(1, ch >> 1);
+
+    quarterRT.setSize(qw, qh);
+    historyRTs[0].setSize(cw, ch);
+    historyRTs[1].setSize(cw, ch);
+    resolveUniforms.uQuarterSize.value.set(qw, qh);
+    invalidateHistory();
+  }
+
+  /**
+   * Computes exact vertical UV range [vMin, vMax] where world rays can reach [CLOUD_MIN_Y, CLOUD_MAX_Y]
+   * within MAX_RAY_DIST. Clips 45–85% of viewport pixels during normal valley/horizon flight!
+   */
+  const _scissorOut = { vMin: 0, vMax: 1, skip: false };
+  function computeCloudVerticalBounds(camY, fwdY, rightTanY, upTanY) {
+    _scissorOut.vMin = 0;
+    _scissorOut.vMax = 1;
+    _scissorOut.skip = false;
+
+    if (upTanY <= 0.001) return _scissorOut;
+
+    if (camY < CLOUD_MIN_Y) {
+      const minRayY = (CLOUD_MIN_Y - camY) / MAX_RAY_DIST;
+      const nyMin = (minRayY - fwdY - Math.abs(rightTanY)) / upTanY;
+      if (nyMin >= 1.0) {
+        _scissorOut.skip = true;
+        return _scissorOut;
+      }
+      if (nyMin > -1.0) {
+        _scissorOut.vMin = (nyMin + 1.0) * 0.5;
+      }
+    } else if (camY > CLOUD_MAX_Y) {
+      const maxRayY = (CLOUD_MAX_Y - camY) / MAX_RAY_DIST;
+      const nyMax = (maxRayY - fwdY + Math.abs(rightTanY)) / upTanY;
+      if (nyMax <= -1.0) {
+        _scissorOut.skip = true;
+        return _scissorOut;
+      }
+      if (nyMax < 1.0) {
+        _scissorOut.vMax = (nyMax + 1.0) * 0.5;
+      }
+    }
+    return _scissorOut;
   }
 
   function renderIntoSceneRT(sceneRT, activeCamera) {
+    const fullW = sceneRT.width;
+    const fullH = sceneRT.height;
+
+    // Extract camera basis directly from matrixWorld (zero extra allocations)
+    const me = activeCamera.matrixWorld.elements;
+    camRight.set(me[0], me[1], me[2]);
+    camUp.set(me[4], me[5], me[6]);
+    camForward.set(-me[8], -me[9], -me[10]);
+    camPosScratch.set(me[12], me[13], me[14]);
+
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(activeCamera.fov * 0.5));
+    camRightTan.copy(camRight).multiplyScalar(tanHalfFov * activeCamera.aspect);
+    camUpTan.copy(camUp).multiplyScalar(tanHalfFov);
+
+    // Analytical vertical viewport scissor bounds for [CLOUD_MIN_Y, CLOUD_MAX_Y]
+    const bounds = computeCloudVerticalBounds(camPosScratch.y, camForward.y, camRightTan.y, camUpTan.y);
+
+    // Current view-projection matrix for next frame's reprojection
+    currViewProj.multiplyMatrices(activeCamera.projectionMatrix, activeCamera.matrixWorldInverse);
+    const tNow = sharedUniforms.uTime.value;
+    const dtCloud = Math.max(0, Math.min(0.1, tNow - lastCloudTime));
+
+    if (bounds.skip) {
+      prevViewProj.copy(currViewProj);
+      prevCamPos.copy(camPosScratch);
+      lastCloudTime = tNow;
+      prevValidVMin = 2.0;
+      prevValidVMax = -1.0;
+      return;
+    }
+
+    // Invalidate temporal history if camera teleported (biome/level reset)
+    if (historyValid && camPosScratch.distanceToSquared(prevCamPos) > 625.0) {
+      historyValid = false;
+    }
+
+    // Compute scissor rectangles with a 2-quarter-texel (= 4-cloud-texel) safety border
+    const qy0 = Math.max(0, Math.floor(bounds.vMin * qh) - 2);
+    const qy1 = Math.min(qh, Math.ceil(bounds.vMax * qh) + 2);
+    const qHeight = qy1 - qy0;
+
+    const cy0 = qy0 * 2;
+    const cy1 = qy1 * 2;
+    const cHeight = cy1 - cy0;
+
+    const fy0 = Math.max(0, Math.floor((cy0 / ch) * fullH));
+    const fy1 = Math.min(fullH, Math.ceil((cy1 / ch) * fullH));
+    const fHeight = fy1 - fy0;
+
+    if (qHeight <= 0 || cHeight <= 0 || fHeight <= 0) {
+      prevViewProj.copy(currViewProj);
+      prevCamPos.copy(camPosScratch);
+      lastCloudTime = tNow;
+      prevValidVMin = 2.0;
+      prevValidVMax = -1.0;
+      return;
+    }
+
+    const phase = frameIndex & 3;
+    const ox = BAYER_2X2[phase][0];
+    const oy = BAYER_2X2[phase][1];
+
     raymarchUniforms.tSceneDepth.value = sceneRT.depthTexture;
-    raymarchUniforms.uInvProjection.value.copy(activeCamera.projectionMatrixInverse);
-    raymarchUniforms.uCameraWorld.value.copy(activeCamera.matrixWorld);
-    activeCamera.getWorldDirection(_camForward);
-    raymarchUniforms.uCameraForward.value.copy(_camForward);
     raymarchUniforms.uCameraNear.value = activeCamera.near;
     raymarchUniforms.uCameraFar.value = activeCamera.far;
+    raymarchUniforms.uSubpixelUvOffset.value.set((ox - 0.5) / cw, (oy - 0.5) / ch);
+    raymarchUniforms.uTemporalJitter.value = ((frameIndex & 31) * 0.61803399) % 1.0;
 
-    // Pass 2: Volumetric Perlin Cloud-Sea & Mountain Raymarching -> cloudRT
-    renderer.setRenderTarget(cloudRT);
-    renderer.render(raymarchScene, fsCamera);
+    const prevRT = historyRTs[historyIdx];
+    const currRT = historyRTs[1 - historyIdx];
 
-    // Pass 3A + 3B: Crisp Composite onto sceneRT + Dense Cloud Depth Injection
+    resolveUniforms.tPrevColor.value = prevRT.textures[0];
+    resolveUniforms.tPrevDepth.value = prevRT.textures[1];
+    resolveUniforms.uQuarterValidY.value.set(qy0, qy1 - 1);
+    resolveUniforms.uQuarterValidV.value.set((qy0 + 0.5) / qh, (qy1 - 0.5) / qh);
+    resolveUniforms.uSubpixelOffset.value.set(ox, oy);
+    resolveUniforms.uPrevValidV.value.set(prevValidVMin, prevValidVMax);
+    resolveUniforms.uHistoryValid.value = historyValid ? 1.0 : 0.0;
+    resolveUniforms.uCameraNear.value = activeCamera.near;
+    resolveUniforms.uCameraFar.value = activeCamera.far;
+    resolveUniforms.uWindDelta.value.set(dtCloud * 1.10, 0.0, dtCloud * 0.34);
+
+    const currValidVMin = (cy0 + 0.5) / ch;
+    const currValidVMax = (cy1 - 0.5) / ch;
+    compositeUniforms.tCloudColor.value = currRT.textures[0];
+    compositeUniforms.tCloudDepth.value = currRT.textures[1];
+    compositeUniforms.uValidV.value.set(currValidVMin, currValidVMax);
+
     const prevAutoClear = renderer.autoClear;
     renderer.autoClear = false;
+
+    // Pass 2A: 2x2 Interleaved Quarter-Pixel Cloud Raymarching (scissored BEFORE setRenderTarget!)
+    quarterRT.scissor.set(0, qy0, qw, qHeight);
+    quarterRT.scissorTest = qHeight < qh;
+    renderer.setRenderTarget(quarterRT);
+    renderer.render(raymarchScene, fsCamera);
+    quarterRT.scissorTest = false;
+
+    // Pass 2B: Temporal Reprojection & Anti-Ghosting Resolve into 0.60x currRT (scissored!)
+    currRT.scissor.set(0, cy0, cw, cHeight);
+    currRT.scissorTest = cHeight < ch;
+    renderer.setRenderTarget(currRT);
+    renderer.render(resolveScene, fsCamera);
+    currRT.scissorTest = false;
+
+    // Pass 3A + 3B: Single-Tap Bilinear Composite + Depth Injection onto sceneRT (scissored!)
+    sceneRT.scissor.set(0, fy0, fullW, fHeight);
+    sceneRT.scissorTest = fHeight < fullH;
     renderer.setRenderTarget(sceneRT);
     renderer.render(compositeColorScene, fsCamera);
     renderer.render(compositeDepthScene, fsCamera);
+
+    // Restore full-viewport scissor on sceneRT immediately so Pass 4 (Layer 1 FX) is unclipped
+    sceneRT.scissor.set(0, 0, fullW, fullH);
+    sceneRT.scissorTest = false;
+    renderer.setScissorTest(false);
     renderer.autoClear = prevAutoClear;
+
+    // Advance temporal state for next frame
+    historyIdx = 1 - historyIdx;
+    historyValid = true;
+    prevValidVMin = currValidVMin;
+    prevValidVMax = currValidVMax;
+    prevViewProj.copy(currViewProj);
+    prevCamPos.copy(camPosScratch);
+    lastCloudTime = tNow;
+    frameIndex++;
   }
 
   function getCloudFieldState() {
@@ -1098,9 +1610,13 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
     perlinTex.dispose();
     detailTex.dispose();
     landscape.tex.dispose();
-    cloudRT.dispose();
+    landscape.boundsTex.dispose();
+    quarterRT.dispose();
+    historyRTs[0].dispose();
+    historyRTs[1].dispose();
     fsGeo.dispose();
     raymarchMat.dispose();
+    resolveMat.dispose();
     compositeColorMat.dispose();
     compositeDepthMat.dispose();
   }
@@ -1110,6 +1626,7 @@ export function createVolumetricCloudSystem(renderer, atmosphere, sharedUniforms
     resize,
     renderIntoSceneRT,
     getCloudFieldState,
+    invalidateHistory,
     dispose,
   };
 }

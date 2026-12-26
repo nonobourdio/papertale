@@ -90,10 +90,9 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
   uniform float uHalftoneAmount;
   uniform float uSpecularStrength;
   uniform float uOpacity;
-  uniform float uFlatShading;
-  uniform float uUseMap;
-  uniform sampler2D uMap;
-  uniform float uPropFade;
+  #ifdef USE_MAP
+    uniform sampler2D uMap;
+  #endif
 
   // Shared live biome uniforms
   uniform vec3 uSunDir;
@@ -123,48 +122,42 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
     return 1.0 - smoothstep(radius - 0.06, radius + 0.06, dist);
   }
 
-  // Stable screen-space 4x4 Bayer threshold for seamless prop fade inside chunk boundary
-  float bayer4x4(vec2 p) {
-    vec2 cell = floor(mod(p, 4.0));
-    float idx = cell.x + cell.y * 4.0;
-    float m = 0.0;
-    if (idx < 0.5) m = 0.0;
-    else if (idx < 1.5) m = 8.0;
-    else if (idx < 2.5) m = 2.0;
-    else if (idx < 3.5) m = 10.0;
-    else if (idx < 4.5) m = 12.0;
-    else if (idx < 5.5) m = 4.0;
-    else if (idx < 6.5) m = 14.0;
-    else if (idx < 7.5) m = 6.0;
-    else if (idx < 8.5) m = 3.0;
-    else if (idx < 9.5) m = 11.0;
-    else if (idx < 10.5) m = 1.0;
-    else if (idx < 11.5) m = 9.0;
-    else if (idx < 12.5) m = 15.0;
-    else if (idx < 13.5) m = 7.0;
-    else if (idx < 14.5) m = 13.0;
-    else m = 5.0;
-    return (m + 0.5) / 16.0;
-  }
+  #ifdef USE_PROP_FADE
+    // Branchless screen-space 4x4 Bayer threshold (bit-identical to classic 4x4 ordered dither)
+    float bayer4x4(vec2 p) {
+      vec2 c = floor(mod(p, 4.0));
+      vec2 q = floor(c * 0.5);
+      vec2 r = c - q * 2.0;
+      float bLo = 2.0 * r.x + 3.0 * r.y - 4.0 * r.x * r.y;
+      float bHi = 2.0 * q.x + 3.0 * q.y - 4.0 * q.x * q.y;
+      return (4.0 * bLo + bHi + 0.5) * 0.0625;
+    }
+  #endif
 
   void main() {
-    float horizDist = length(vWorldPos.xz - cameraPosition.xz);
-    // Dissolve instanced chunk props past the outline fade (152u) and before the 3x3 chunk edge (~190u)
-    if (uPropFade > 0.5 && horizDist > 152.0) {
-      float keep = 1.0 - smoothstep(152.0, 188.0, horizDist);
-      if (keep <= bayer4x4(gl_FragCoord.xy)) discard;
-    }
+    vec3 toCam = cameraPosition - vWorldPos;
+    float horizDist = length(toCam.xz);
 
+    #ifdef USE_PROP_FADE
+      // Dissolve instanced chunk props past the outline fade (152u) and before the 3x3 chunk edge (~190u)
+      if (horizDist > 152.0) {
+        float keep = 1.0 - smoothstep(152.0, 188.0, horizDist);
+        if (keep <= bayer4x4(gl_FragCoord.xy)) discard;
+      }
+    #endif
+
+    float dist = length(toCam);
+    vec3 V = toCam / max(dist, 0.0001);
     vec3 N = normalize(vWorldNormal);
     if (!gl_FrontFacing) N = -N;
 
-    vec3 V = normalize(cameraPosition - vWorldPos);
-    vec3 L = normalize(uSunDir);
+    // uSunDir is pre-normalized on CPU
+    vec3 L = uSunDir;
 
     vec3 albedo = uBaseColor * vColorMix;
-    if (uUseMap > 0.5) {
+    #ifdef USE_MAP
       albedo *= texture2D(uMap, vUv).rgb;
-    }
+    #endif
 
     // 3-band stylized cel shading with crisp smooth transitions
     float ndl = dot(N, L);
@@ -182,10 +175,12 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
     // Comic Ben-Day halftone dots inside shadow and mid-shadow bands
     if (uHalftoneAmount > 0.01 && uHalftoneGlobal > 0.01) {
       float shadowMask = 1.0 - smoothstep(-0.18, 0.42, ndl);
-      float dotMask = halftonePattern(gl_FragCoord.xy, uHalftoneScale, shadowMask * 0.82);
-      float distFade = exp(-length(cameraPosition - vWorldPos) * 0.0055);
-      vec3 dotColor = mix(deepShadow * 0.72, uHalftoneTint * 0.85, 0.45);
-      col = mix(col, dotColor, dotMask * uHalftoneAmount * uHalftoneGlobal * distFade * shadowMask);
+      if (shadowMask > 0.005) {
+        float dotMask = halftonePattern(gl_FragCoord.xy, uHalftoneScale, shadowMask * 0.82);
+        float distFade = exp(-dist * 0.0055);
+        vec3 dotColor = mix(deepShadow * 0.72, uHalftoneTint * 0.85, 0.45);
+        col = mix(col, dotColor, dotMask * uHalftoneAmount * uHalftoneGlobal * distFade * shadowMask);
+      }
     }
 
     // Crisp cartoon specular highlight pop (great on bubbles, rings, roofs, plane creases)
@@ -199,7 +194,6 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
     if (uRimStrength > 0.01) {
       float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.75);
       float rimStep = smoothstep(0.28, 0.62, fresnel);
-      // Horizontal view-space side split for cyan vs pink comic rim
       vec3 camRight = normalize(cross(vec3(0.0, 1.0, 0.0), V));
       float sideMix = smoothstep(-0.25, 0.25, dot(N, camRight));
       vec3 rimCol = mix(uRimPink, uRimCyan, sideMix);
@@ -211,7 +205,6 @@ const CEL_FRAGMENT_SHADER = /* glsl */ `
 
     // Seamless two-stage horizon mist matching the sky dome & cloud-sea horizon
     // across the full vista terrain skirt (~1220u outer radius)
-    float dist = length(cameraPosition - vWorldPos);
     float expFog = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
     float veil = smoothstep(740.0, 1040.0, horizDist);
     veil = veil * veil * (3.0 - 2.0 * veil);
@@ -235,7 +228,6 @@ export function createCelMaterial(sharedUniforms, options = {}) {
     halftoneScale = 6.5,
     halftoneAmount = 0.42,
     specularStrength = 0.0,
-    flatShading = true,
     vertexColors = false,
     map = null,
     side = THREE.FrontSide,
@@ -245,24 +237,30 @@ export function createCelMaterial(sharedUniforms, options = {}) {
     propFade = false,
   } = options;
 
+  const defines = {};
+  if (propFade) defines.USE_PROP_FADE = '';
+  if (map) defines.USE_MAP = '';
+
+  const uniforms = {
+    ...sharedUniforms,
+    uBaseColor: { value: new THREE.Color(color) },
+    uEmissive: { value: new THREE.Color(emissive) },
+    uEmissiveIntensity: { value: emissiveIntensity },
+    uRimStrength: { value: rimStrength },
+    uHalftoneScale: { value: halftoneScale },
+    uHalftoneAmount: { value: halftoneAmount },
+    uSpecularStrength: { value: specularStrength },
+    uOpacity: { value: opacity },
+  };
+  if (map) {
+    uniforms.uMap = { value: map };
+  }
+
   const mat = new THREE.ShaderMaterial({
     vertexShader: CEL_VERTEX_SHADER,
     fragmentShader: CEL_FRAGMENT_SHADER,
-    uniforms: {
-      ...sharedUniforms,
-      uBaseColor: { value: new THREE.Color(color) },
-      uEmissive: { value: new THREE.Color(emissive) },
-      uEmissiveIntensity: { value: emissiveIntensity },
-      uRimStrength: { value: rimStrength },
-      uHalftoneScale: { value: halftoneScale },
-      uHalftoneAmount: { value: halftoneAmount },
-      uSpecularStrength: { value: specularStrength },
-      uOpacity: { value: opacity },
-      uFlatShading: { value: flatShading ? 1.0 : 0.0 },
-      uUseMap: { value: map ? 1.0 : 0.0 },
-      uMap: { value: map },
-      uPropFade: { value: propFade ? 1.0 : 0.0 },
-    },
+    defines,
+    uniforms,
     vertexColors,
     side,
     transparent,

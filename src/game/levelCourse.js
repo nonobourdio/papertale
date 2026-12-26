@@ -196,7 +196,7 @@ export function createLevelCourseVisuals(scene, sharedUniforms) {
   rightFlag.position.set(12.2, 0.4, 0);
   gateGroup.add(leftFlag, rightFlag);
 
-  // Orbiting comic celebration stars around the Finish Gate rim
+  // Orbiting comic celebration stars around the Finish Gate rim (single InstancedMesh draw call)
   const starGeo = new THREE.OctahedronGeometry(0.95, 0);
   const starMat = createCelMaterial(sharedUniforms, {
     color: '#fffdf6',
@@ -205,14 +205,15 @@ export function createLevelCourseVisuals(scene, sharedUniforms) {
     halftoneAmount: 0.0,
   });
   const starOrbitGroup = new THREE.Group();
-  const starMeshes = [];
-  for (let i = 0; i < 6; i++) {
-    const m = new THREE.Mesh(starGeo, starMat);
-    const a = (i / 6) * Math.PI * 2;
-    m.position.set(Math.cos(a) * 11.7, Math.sin(a) * 11.7, 0);
-    starOrbitGroup.add(m);
-    starMeshes.push(m);
+  const STAR_COUNT = 6;
+  const starOrbitMesh = new THREE.InstancedMesh(starGeo, starMat, STAR_COUNT);
+  starOrbitMesh.frustumCulled = false;
+  const starOffsets = [];
+  for (let i = 0; i < STAR_COUNT; i++) {
+    const a = (i / STAR_COUNT) * Math.PI * 2;
+    starOffsets.push({ x: Math.cos(a) * 11.7, y: Math.sin(a) * 11.7 });
   }
+  starOrbitGroup.add(starOrbitMesh);
   gateGroup.add(starOrbitGroup);
 
   // Checkered Swirling Finish Portal Disc (transparent, depthWrite: false)
@@ -341,10 +342,16 @@ export function createLevelCourseVisuals(scene, sharedUniforms) {
 
     // 1. Animate Finish Gate accents
     starOrbitGroup.rotation.z = elapsedTime * 0.9;
-    for (let i = 0; i < starMeshes.length; i++) {
-      starMeshes[i].rotation.y = elapsedTime * 2.4 + i;
-      starMeshes[i].rotation.x = elapsedTime * 1.5 + i;
+    _scale.setScalar(1.0);
+    for (let i = 0; i < STAR_COUNT; i++) {
+      const off = starOffsets[i];
+      _pos.set(off.x, off.y, 0);
+      _euler.set(elapsedTime * 1.5 + i, elapsedTime * 2.4 + i, 0, 'XYZ');
+      _quat.setFromEuler(_euler);
+      _mat.compose(_pos, _quat, _scale);
+      starOrbitMesh.setMatrixAt(i, _mat);
     }
+    starOrbitMesh.instanceMatrix.needsUpdate = true;
     const pulse = 1.0 + Math.sin(elapsedTime * 3.0) * 0.03;
     accentTorusMesh.scale.set(pulse, pulse, 1.0);
     leftFlag.rotation.y = Math.sin(elapsedTime * 3.4) * 0.24;

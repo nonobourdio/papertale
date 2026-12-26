@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { sampleBiomeWeights } from './biomes.js';
+import { getLockedBiome, sampleBiomeWeights } from './biomes.js';
 import { createCelMaterial } from './shaders/celMaterial.js';
 import {
   CHUNK_SIZE,
@@ -14,6 +14,9 @@ import {
 
 const GRID_RADIUS = 1; // 3x3 seamless chunks = 600x600 span
 const SEGMENTS = 40;
+const CHUNK_STEP = CHUNK_SIZE / SEGMENTS; // 5.0m exact vertex grid spacing
+const CHUNK_GRID_STRIDE = SEGMENTS + 3; // 43x43 height buffer (chunk + 1-cell border for seamless normals)
+const _chunkHeights = new Float32Array(CHUNK_GRID_STRIDE * CHUNK_GRID_STRIDE);
 
 // Pre-allocated scratch objects
 const _normal = new THREE.Vector3();
@@ -87,6 +90,11 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vWorldPos;
 
   void main() {
+    vec3 toCam = cameraPosition - vWorldPos;
+    float dist = length(toCam);
+    float horizDist = length(toCam.xz);
+    vec3 viewDir = toCam / max(dist, 0.0001);
+
     // Organic rotated multi-wave flow (zero checkerboard artifacts!)
     vec2 p = vWorldPos.xz;
     vec2 p1 = vec2(p.x * 0.86 - p.y * 0.50, p.x * 0.50 + p.y * 0.86);
@@ -108,26 +116,30 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     // Subtle halftone texture in deeper water troughs
     if (uHalftoneGlobal > 0.01) {
       float deepMask = 1.0 - smoothstep(-0.25, 0.12, wave);
-      vec2 rot = vec2(
-        gl_FragCoord.x * 0.88 - gl_FragCoord.y * 0.47,
-        gl_FragCoord.x * 0.47 + gl_FragCoord.y * 0.88
-      );
-      float dotMask = 1.0 - smoothstep(0.16, 0.25, length(fract(rot / 8.0) - 0.5));
-      float distFade = exp(-length(cameraPosition - vWorldPos) * 0.007);
-      col = mix(col, uDeepColor * 0.65, dotMask * deepMask * 0.26 * distFade * uHalftoneGlobal);
+      if (deepMask > 0.005) {
+        vec2 rot = vec2(
+          gl_FragCoord.x * 0.88 - gl_FragCoord.y * 0.47,
+          gl_FragCoord.x * 0.47 + gl_FragCoord.y * 0.88
+        );
+        float dotMask = 1.0 - smoothstep(0.16, 0.25, length(fract(rot * 0.125) - 0.5));
+        float distFade = exp(-dist * 0.007);
+        col = mix(col, uDeepColor * 0.65, dotMask * deepMask * 0.26 * distFade * uHalftoneGlobal);
+      }
     }
 
-    // Crisp cel sun reflection band across the water
-    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    // Crisp cel sun reflection band across the water (uSunDirection is pre-normalized)
     vec3 normal = normalize(vec3((w1 + w2 * 0.5) * 0.04, 1.0, (w2 - w3 * 0.5) * 0.04));
-    vec3 halfVec = normalize(normalize(uSunDirection) + viewDir);
-    float spec = pow(max(dot(normal, halfVec), 0.0), 40.0);
+    vec3 halfVec = normalize(uSunDirection + viewDir);
+    float ndh = max(dot(normal, halfVec), 0.0);
+    float s2 = ndh * ndh;
+    float s4 = s2 * s2;
+    float s8 = s4 * s4;
+    float s16 = s8 * s8;
+    float spec = (s16 * s16) * s8; // exact ndh^40 without pow()
     float celSpec = smoothstep(0.38, 0.52, spec);
     col = mix(col, uSpecularColor, celSpec * 0.72);
 
     // Match celMaterial's horizon veil so water melts seamlessly into the sky & terrain vista
-    float dist = length(cameraPosition - vWorldPos);
-    float horizDist = length(vWorldPos.xz - cameraPosition.xz);
     float expFog = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
     float veil = smoothstep(740.0, 1040.0, horizDist);
     veil = veil * veil * (3.0 - 2.0 * veil);
@@ -138,6 +150,48 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     #include <colorspace_fragment>
   }
 `;
+
+function mergeGeometriesWithShade(parts, withVertexColors = false) {
+  const geo = new THREE.BufferGeometry();
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const colors = withVertexColors ? [] : null;
+  for (let s = 0; s < parts.length; s++) {
+    const { geo: src, shade = 1.0 } = parts[s];
+    const ni = src.index ? src.toNonIndexed() : src;
+    const p = ni.attributes.position.array;
+    const n = ni.attributes.normal.array;
+    const u = ni.attributes.uv ? ni.attributes.uv.array : null;
+    for (let i = 0; i < p.length; i++) positions.push(p[i]);
+    for (let i = 0; i < n.length; i++) normals.push(n[i]);
+    if (u) {
+      for (let i = 0; i < u.length; i++) uvs.push(u[i]);
+    } else {
+      for (let i = 0; i < (p.length / 3) * 2; i++) uvs.push(0);
+    }
+    if (colors) {
+      for (let i = 0; i < p.length; i++) colors.push(shade);
+    }
+    if (ni !== src) ni.dispose();
+    src.dispose();
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  if (colors) {
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  }
+  return geo;
+}
+
+function fillUniformVertexColors(geo, shade = 1.0) {
+  const count = geo.attributes.position.count;
+  const arr = new Float32Array(count * 3);
+  arr.fill(shade);
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
 
 function mergeBoxes(specs) {
   const geo = new THREE.BufferGeometry();
@@ -324,6 +378,7 @@ function createOuterTerrainSkirt(material) {
 
   const mesh = new THREE.Mesh(geo, material);
   mesh.frustumCulled = false;
+  mesh.renderOrder = 1;
   return { mesh };
 }
 
@@ -336,19 +391,29 @@ function populateOuterSkirt(skirt, centerCX, centerCZ) {
   const posAttr = geo.attributes.position;
   const normAttr = geo.attributes.normal;
   const colAttr = geo.attributes.color;
+  const posArr = posAttr.array;
+  const normArr = normAttr.array;
+  const colArr = colAttr.array;
+  const count = posAttr.count;
 
-  for (let i = 0; i < posAttr.count; i++) {
-    const wx = originX + posAttr.getX(i);
-    const wz = originZ + posAttr.getZ(i);
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3;
+    const wx = originX + posArr[i3];
+    const wz = originZ + posArr[i3 + 2];
 
     const wy = getTerrainHeight(wx, wz);
-    posAttr.setY(i, wy);
+    posArr[i3 + 1] = wy;
 
-    getTerrainNormal(wx, wz, _normal);
-    normAttr.setXYZ(i, _normal.x, _normal.y, _normal.z);
+    // Match chunk grid spacing (5m) so Ring 0 seam normals match 3x3 chunk edges seamlessly
+    getTerrainNormal(wx, wz, _normal, CHUNK_STEP);
+    normArr[i3] = _normal.x;
+    normArr[i3 + 1] = _normal.y;
+    normArr[i3 + 2] = _normal.z;
 
     getTerrainColor(wx, wy, wz, _normal.y, _color);
-    colAttr.setXYZ(i, _color.r, _color.g, _color.b);
+    colArr[i3] = _color.r;
+    colArr[i3 + 1] = _color.g;
+    colArr[i3 + 2] = _color.b;
   }
 
   posAttr.needsUpdate = true;
@@ -380,19 +445,56 @@ function populateChunkGeometry(chunk, cx, cz) {
   const posAttr = geo.attributes.position;
   const normAttr = geo.attributes.normal;
   const colAttr = geo.attributes.color;
+  const posArr = posAttr.array;
+  const normArr = normAttr.array;
+  const colArr = colAttr.array;
 
-  for (let i = 0; i < posAttr.count; i++) {
-    const wx = originX + posAttr.getX(i);
-    const wz = originZ + posAttr.getZ(i);
+  // Evaluate height grid once across (SEGMENTS + 3)^2 = 1,849 samples instead of 5 * 1,681 = 8,405!
+  const halfChunk = CHUNK_SIZE * 0.5;
+  const baseX = originX - halfChunk - CHUNK_STEP;
+  const baseZ = originZ - halfChunk - CHUNK_STEP;
+  for (let gz = 0; gz < CHUNK_GRID_STRIDE; gz++) {
+    const wz = baseZ + gz * CHUNK_STEP;
+    const rowOff = gz * CHUNK_GRID_STRIDE;
+    for (let gx = 0; gx < CHUNK_GRID_STRIDE; gx++) {
+      _chunkHeights[rowOff + gx] = getTerrainHeight(baseX + gx * CHUNK_STEP, wz);
+    }
+  }
 
-    const wy = getTerrainHeight(wx, wz);
-    posAttr.setY(i, wy);
+  const twoStep = CHUNK_STEP * 2.0;
+  const vertsPerSide = SEGMENTS + 1;
+  let vi = 0;
+  for (let iz = 0; iz < vertsPerSide; iz++) {
+    const gz = iz + 1;
+    const rowOff = gz * CHUNK_GRID_STRIDE;
+    const prevRow = (gz - 1) * CHUNK_GRID_STRIDE;
+    const nextRow = (gz + 1) * CHUNK_GRID_STRIDE;
+    const wz = originZ - halfChunk + iz * CHUNK_STEP;
 
-    getTerrainNormal(wx, wz, _normal);
-    normAttr.setXYZ(i, _normal.x, _normal.y, _normal.z);
+    for (let ix = 0; ix < vertsPerSide; ix++) {
+      const gx = ix + 1;
+      const i3 = vi * 3;
+      const wx = originX - halfChunk + ix * CHUNK_STEP;
+      const wy = _chunkHeights[rowOff + gx];
 
-    getTerrainColor(wx, wy, wz, _normal.y, _color);
-    colAttr.setXYZ(i, _color.r, _color.g, _color.b);
+      const dx = _chunkHeights[rowOff + gx - 1] - _chunkHeights[rowOff + gx + 1];
+      const dz = _chunkHeights[prevRow + gx] - _chunkHeights[nextRow + gx];
+      const invLen = 1.0 / Math.hypot(dx, twoStep, dz);
+      const nx = dx * invLen;
+      const ny = twoStep * invLen;
+      const nz = dz * invLen;
+
+      posArr[i3 + 1] = wy;
+      normArr[i3] = nx;
+      normArr[i3 + 1] = ny;
+      normArr[i3 + 2] = nz;
+
+      getTerrainColor(wx, wy, wz, ny, _color);
+      colArr[i3] = _color.r;
+      colArr[i3 + 1] = _color.g;
+      colArr[i3 + 2] = _color.b;
+      vi++;
+    }
   }
 
   posAttr.needsUpdate = true;
@@ -471,6 +573,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   });
   const foliageMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
+    vertexColors: true,
     rimStrength: 0.38,
     halftoneScale: 6.0,
     halftoneAmount: 0.48,
@@ -555,18 +658,27 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     propFade: true,
   });
 
-  // Geometries
+  // Geometries (merge multi-part same-material props to halve draw calls & instance uploads)
   const pineTrunkGeo = new THREE.CylinderGeometry(0.24, 0.44, 2.8, 6);
   pineTrunkGeo.translate(0, 1.4, 0);
-  const pineLowerGeo = new THREE.ConeGeometry(2.45, 5.5, 7);
-  pineLowerGeo.translate(0, 4.7, 0);
-  const pineUpperGeo = new THREE.ConeGeometry(1.75, 4.6, 7);
-  pineUpperGeo.translate(0, 7.5, 0);
+  const pineLowerPart = new THREE.ConeGeometry(2.45, 5.5, 7);
+  pineLowerPart.translate(0, 4.7, 0);
+  const pineUpperPart = new THREE.ConeGeometry(1.75, 4.6, 7);
+  pineUpperPart.translate(0, 7.5, 0);
+  // Bake exact 1.0 lower / 1.12 upper vertex shade into one merged pine foliage mesh
+  const pineFoliageGeo = mergeGeometriesWithShade(
+    [
+      { geo: pineLowerPart, shade: 1.0 },
+      { geo: pineUpperPart, shade: 1.12 },
+    ],
+    true
+  );
 
   const roundTrunkGeo = new THREE.CylinderGeometry(0.24, 0.42, 3.0, 6);
   roundTrunkGeo.translate(0, 1.5, 0);
   const roundCrownGeo = new THREE.IcosahedronGeometry(2.45, 1);
   roundCrownGeo.translate(0, 4.7, 0);
+  fillUniformVertexColors(roundCrownGeo, 1.0);
 
   const cottageWallGeo = new THREE.BoxGeometry(5.0, 3.3, 4.2);
   cottageWallGeo.translate(0, 1.65, 0);
@@ -587,12 +699,16 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
 
   const lhTowerGeo = new THREE.CylinderGeometry(1.45, 2.3, 12.0, 10);
   lhTowerGeo.translate(0, 6.0, 0);
-  const lhStripeGeo = new THREE.CylinderGeometry(1.88, 2.12, 3.2, 10);
-  lhStripeGeo.translate(0, 4.2, 0);
+  const lhStripePart = new THREE.CylinderGeometry(1.88, 2.12, 3.2, 10);
+  lhStripePart.translate(0, 4.2, 0);
+  const lhCapPart = new THREE.ConeGeometry(1.85, 2.1, 10);
+  lhCapPart.translate(0, 15.0, 0);
+  const lhAccentGeo = mergeGeometriesWithShade(
+    [{ geo: lhStripePart }, { geo: lhCapPart }],
+    false
+  );
   const lhBeaconGeo = new THREE.CylinderGeometry(1.3, 1.3, 2.1, 10);
   lhBeaconGeo.translate(0, 13.0, 0);
-  const lhCapGeo = new THREE.ConeGeometry(1.85, 2.1, 10);
-  lhCapGeo.translate(0, 15.0, 0);
 
   const crystalGeo = createCrystalClusterGeometry();
 
@@ -604,8 +720,13 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   stoneGeo.scale(1.3, 0.6, 1.0);
   stoneGeo.translate(0, 0.25, 0);
 
-  const makeInstanced = (geo, mat, max) => {
+  const _whiteInit = new THREE.Color('#ffffff');
+  const makeInstanced = (geo, mat, max, hasColor = false) => {
     const im = new THREE.InstancedMesh(geo, mat, max);
+    if (hasColor) {
+      im.setColorAt(0, _whiteInit);
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    }
     im.count = 0;
     im.frustumCulled = false;
     group.add(im);
@@ -620,40 +741,316 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   const MAX_STONES = 160;
 
   const pineTrunks = makeInstanced(pineTrunkGeo, trunkMat, MAX_PINES);
-  const pineLowers = makeInstanced(pineLowerGeo, foliageMat, MAX_PINES);
-  const pineUppers = makeInstanced(pineUpperGeo, foliageMat, MAX_PINES);
+  const pineFoliage = makeInstanced(pineFoliageGeo, foliageMat, MAX_PINES, true);
 
   const roundTrunks = makeInstanced(roundTrunkGeo, trunkMat, MAX_ROUNDS);
-  const roundCrowns = makeInstanced(roundCrownGeo, foliageMat, MAX_ROUNDS);
+  const roundCrowns = makeInstanced(roundCrownGeo, foliageMat, MAX_ROUNDS, true);
 
-  const cottageWalls = makeInstanced(cottageWallGeo, wallMat, MAX_COTTAGES);
-  const cottageRoofs = makeInstanced(cottageRoofGeo, roofMat, MAX_COTTAGES);
+  const cottageWalls = makeInstanced(cottageWallGeo, wallMat, MAX_COTTAGES, true);
+  const cottageRoofs = makeInstanced(cottageRoofGeo, roofMat, MAX_COTTAGES, true);
   const cottageWins = makeInstanced(cottageWinGeo, windowMat, MAX_COTTAGES);
 
   // Biome-specific hero landmarks
-  const millTowers = makeInstanced(millTowerGeo, wallMat, MAX_LANDMARKS);
-  const millCaps = makeInstanced(millCapGeo, roofMat, MAX_LANDMARKS);
+  const millTowers = makeInstanced(millTowerGeo, wallMat, MAX_LANDMARKS, true);
+  const millCaps = makeInstanced(millCapGeo, roofMat, MAX_LANDMARKS, true);
   const millBlades = makeInstanced(millBladesGeo, sailMat, MAX_LANDMARKS);
 
   const toriiGates = makeInstanced(toriiGeo, toriiMat, MAX_LANDMARKS);
 
-  const lhTowers = makeInstanced(lhTowerGeo, wallMat, MAX_LANDMARKS);
-  const lhStripes = makeInstanced(lhStripeGeo, lighthouseStripeMat, MAX_LANDMARKS);
+  const lhTowers = makeInstanced(lhTowerGeo, wallMat, MAX_LANDMARKS, true);
+  const lhAccents = makeInstanced(lhAccentGeo, lighthouseStripeMat, MAX_LANDMARKS);
   const lhBeacons = makeInstanced(lhBeaconGeo, beaconMat, MAX_LANDMARKS);
-  const lhCaps = makeInstanced(lhCapGeo, lighthouseStripeMat, MAX_LANDMARKS);
 
-  const crystalSpires = makeInstanced(crystalGeo, crystalMat, MAX_LANDMARKS * 2);
+  const crystalSpires = makeInstanced(crystalGeo, crystalMat, MAX_LANDMARKS * 2, true);
 
-  const flowers = makeInstanced(flowerGeo, flowerMat, MAX_FLOWERS);
+  const flowers = makeInstanced(flowerGeo, flowerMat, MAX_FLOWERS, true);
   const stones = makeInstanced(stoneGeo, stoneMat, MAX_STONES);
 
   const activeWindmills = [];
   const activeTreeTops = [];
 
+  // Deterministic per-chunk prop cache (crossing a chunk border only computes 3 new chunks instead of all 9!)
+  const chunkPropCache = new Map();
+  let cachedBiomeKey = null;
+
   let currentCenterCX = Infinity;
   let currentCenterCZ = Infinity;
 
+  function buildChunkProps(cx, cz) {
+    const baseX = cx * CHUNK_SIZE - CHUNK_SIZE * 0.5;
+    const baseZ = cz * CHUNK_SIZE - CHUNK_SIZE * 0.5;
+
+    const pinesMats = [];
+    const pinesCols = [];
+    const roundsMats = [];
+    const roundsCols = [];
+    const treeTops = [];
+    const cottageMats = [];
+    const cottageWallCols = [];
+    const cottageRoofCols = [];
+    const millMats = [];
+    const millInfos = [];
+    const toriiMats = [];
+    const lhMats = [];
+    const crystalMats = [];
+    const crystalCols = [];
+    const flowerMats = [];
+    const flowerCols = [];
+    const stoneMats = [];
+
+    const pushMat = (arr, m) => {
+      const e = m.elements;
+      for (let k = 0; k < 16; k++) arr.push(e[k]);
+    };
+    const pushCol = (arr, c) => {
+      arr.push(c.r, c.g, c.b);
+    };
+
+    // Trees (biome-colored pines & round blossom/candy crowns)
+    const treeAttempts = 105;
+    for (let i = 0; i < treeAttempts; i++) {
+      const rx = hash2D(cx * 97 + i, cz * 53 + i, 1);
+      const rz = hash2D(cx * 53 + i, cz * 97 + i, 2);
+      const wx = baseX + rx * CHUNK_SIZE;
+      const wz = baseZ + rz * CHUNK_SIZE;
+      const wy = getTerrainHeight(wx, wz);
+
+      if (wy < WATER_LEVEL + 1.4 || wy > 31.0) continue;
+
+      const distRiver = Math.abs(wx - getRiverCenterX(wz));
+      if (distRiver < getRiverHalfWidth(wz) + 5.0) continue;
+
+      getTerrainNormal(wx, wz, _normal);
+      if (_normal.y < 0.82) continue;
+
+      const grove = Math.sin(wx * 0.032) * Math.cos(wz * 0.029);
+      if (grove < -0.25 && hash2D(cx, cz, i + 77) > 0.28) continue;
+
+      sampleBiomeWeights(wx, wz, _bw);
+      const pal = BIOME_TREE_PALETTES[_bw.dominant];
+
+      const yaw = hash2D(cx + i, cz - i, 3) * Math.PI * 2;
+      const s = 0.82 + hash2D(cx - i, cz + i, 4) * 0.68;
+
+      const pineChance = _bw.dominant === 'sakura' ? 0.25 : _bw.dominant === 'mint' ? 0.32 : 0.56;
+      const isPine = hash2D(cx + i * 3, cz + i, 5) < pineChance;
+
+      _pos.set(wx, wy - 0.35, wz);
+      _euler.set(0, yaw, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(s, s * (0.92 + hash2D(i, cx, 6) * 0.25), s);
+      _mat.compose(_pos, _quat, _scale);
+
+      if (isPine) {
+        const cPick = pal.pines[Math.floor(hash2D(cx + i, cz, 7) * pal.pines.length)];
+        pushMat(pinesMats, _mat);
+        pushCol(pinesCols, cPick);
+        treeTops.push({ x: wx, y: wy + 5.8 * s, z: wz, r: 2.7 * s, color: cPick });
+      } else {
+        const cPick = pal.rounds[Math.floor(hash2D(cx, cz + i, 8) * pal.rounds.length)];
+        pushMat(roundsMats, _mat);
+        pushCol(roundsCols, cPick);
+        treeTops.push({ x: wx, y: wy + 4.8 * s, z: wz, r: 2.8 * s, color: cPick });
+      }
+    }
+
+    // Colorful pop cottages
+    for (let i = 0; i < 9; i++) {
+      const rx = hash2D(cx * 31 + i, cz * 71 + i, 21);
+      const rz = hash2D(cx * 71 + i, cz * 31 + i, 22);
+      const wx = baseX + 16 + rx * (CHUNK_SIZE - 32);
+      const wz = baseZ + 16 + rz * (CHUNK_SIZE - 32);
+      const wy = getTerrainHeight(wx, wz);
+      if (wy < WATER_LEVEL + 2.2 || wy > 20.0) continue;
+
+      const distRiver = Math.abs(wx - getRiverCenterX(wz));
+      if (distRiver < getRiverHalfWidth(wz) + 9.0) continue;
+
+      getTerrainNormal(wx, wz, _normal);
+      if (_normal.y < 0.92) continue;
+
+      sampleBiomeWeights(wx, wz, _bw);
+      const pal = BIOME_TREE_PALETTES[_bw.dominant];
+
+      const yaw = hash2D(cx + i, cz + i, 23) * Math.PI * 2;
+      const s = 0.9 + hash2D(cx - i, cz, 24) * 0.32;
+
+      _pos.set(wx, wy - 0.3, wz);
+      _euler.set(0, yaw, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(s, s, s);
+      _mat.compose(_pos, _quat, _scale);
+
+      pushMat(cottageMats, _mat);
+      pushCol(cottageWallCols, pal.walls[Math.floor(hash2D(cx + i, cz, 25) * pal.walls.length)]);
+      pushCol(cottageRoofCols, pal.roofs[Math.floor(hash2D(cx, cz + i, 26) * pal.roofs.length)]);
+    }
+
+    // Biome-Signature Hero Landmarks (1-2 per chunk!)
+    for (let i = 0; i < 5; i++) {
+      const rx = hash2D(cx * 17 + i, cz * 43 + i, 41);
+      const rz = hash2D(cx * 43 + i, cz * 17 + i, 42);
+      const wx = baseX + 22 + rx * (CHUNK_SIZE - 44);
+      const wz = baseZ + 22 + rz * (CHUNK_SIZE - 44);
+      const wy = getTerrainHeight(wx, wz);
+
+      sampleBiomeWeights(wx, wz, _bw);
+      const dom = _bw.dominant;
+
+      if (dom === 'cobalt') {
+        if (wy < 10.5 || wy > 32.0) continue;
+        getTerrainNormal(wx, wz, _normal);
+        if (_normal.y < 0.9) continue;
+
+        const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
+        const s = 1.0 + hash2D(cx, cz + i, 44) * 0.22;
+        _pos.set(wx, wy - 0.4, wz);
+        _euler.set(0, yaw, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(s, s, s);
+        _mat.compose(_pos, _quat, _scale);
+
+        pushMat(millMats, _mat);
+        millInfos.push({
+          x: wx + Math.sin(yaw) * 1.75 * s,
+          y: wy + 7.6 * s,
+          z: wz + Math.cos(yaw) * 1.75 * s,
+          yaw,
+          scale: s,
+          phase: hash2D(cx + i, cz - i, 45) * Math.PI * 2,
+          speed: 0.8 + hash2D(cx, cz, 46 + i) * 0.5,
+        });
+        break;
+      } else if (dom === 'sakura') {
+        if (wy < 5.0 || wy > 30.0) continue;
+        getTerrainNormal(wx, wz, _normal);
+        if (_normal.y < 0.88) continue;
+
+        const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
+        const s = 0.95 + hash2D(cx, cz + i, 44) * 0.35;
+        _pos.set(wx, wy - 0.5, wz);
+        _euler.set(0, yaw, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(s, s, s);
+        _mat.compose(_pos, _quat, _scale);
+
+        pushMat(toriiMats, _mat);
+      } else if (dom === 'mint') {
+        if (wy < 2.0 || wy > 22.0) continue;
+        getTerrainNormal(wx, wz, _normal);
+        if (_normal.y < 0.88) continue;
+
+        const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
+        const s = 0.95 + hash2D(cx, cz + i, 44) * 0.25;
+        _pos.set(wx, wy - 0.4, wz);
+        _euler.set(0, yaw, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(s, s, s);
+        _mat.compose(_pos, _quat, _scale);
+
+        pushMat(lhMats, _mat);
+        break;
+      } else if (dom === 'starlight') {
+        if (wy < 2.5 || wy > 30.0) continue;
+
+        const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
+        const s = 0.85 + hash2D(cx, cz + i, 44) * 0.65;
+        _pos.set(wx, wy - 0.5, wz);
+        _euler.set(0, yaw, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(s, s, s);
+        _mat.compose(_pos, _quat, _scale);
+
+        pushMat(crystalMats, _mat);
+        pushCol(
+          crystalCols,
+          CRYSTAL_COLORS[Math.floor(hash2D(cx + i, cz - i, 48) * CRYSTAL_COLORS.length)]
+        );
+      }
+    }
+
+    // Biome-tinted wildflowers
+    for (let i = 0; i < 52; i++) {
+      const rx = hash2D(cx * 61 + i, cz * 29 + i, 61);
+      const rz = hash2D(cx * 29 + i, cz * 61 + i, 62);
+      const wx = baseX + rx * CHUNK_SIZE;
+      const wz = baseZ + rz * CHUNK_SIZE;
+      const wy = getTerrainHeight(wx, wz);
+      if (wy < WATER_LEVEL + 1.0 || wy > 18.0) continue;
+
+      sampleBiomeWeights(wx, wz, _bw);
+      const pal = BIOME_TREE_PALETTES[_bw.dominant];
+
+      const s = 0.65 + hash2D(cx + i, cz, 63) * 0.9;
+      _pos.set(wx, wy - 0.05, wz);
+      _euler.set(0, hash2D(cx, cz + i, 64) * Math.PI * 2, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(s, s, s);
+      _mat.compose(_pos, _quat, _scale);
+
+      pushMat(flowerMats, _mat);
+      pushCol(flowerCols, pal.flowers[Math.floor(hash2D(cx + i, cz + i, 65) * pal.flowers.length)]);
+    }
+
+    // Smooth shoreline stones
+    for (let i = 0; i < 18; i++) {
+      const rz = hash2D(cx * 19 + i, cz * 83 + i, 81);
+      const wz = baseZ + rz * CHUNK_SIZE;
+      const side = hash2D(cx + i, cz, 82) > 0.5 ? 1 : -1;
+      const offset = getRiverHalfWidth(wz) * (0.95 + hash2D(cx, cz + i, 83) * 0.55);
+      const wx = getRiverCenterX(wz) + side * offset;
+      if (wx < baseX || wx > baseX + CHUNK_SIZE) continue;
+      const wy = getTerrainHeight(wx, wz);
+      if (wy < WATER_LEVEL - 0.5 || wy > WATER_LEVEL + 2.4) continue;
+
+      const s = 0.65 + hash2D(cx + i, cz - i, 84) * 1.1;
+      _pos.set(wx, wy - 0.15, wz);
+      _euler.set(0, hash2D(cx, cz, 85 + i) * Math.PI * 2, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(s, s * 0.75, s);
+      _mat.compose(_pos, _quat, _scale);
+      pushMat(stoneMats, _mat);
+    }
+
+    return {
+      cx,
+      cz,
+      pinesMats: new Float32Array(pinesMats),
+      pinesCols: new Float32Array(pinesCols),
+      pinesCount: pinesMats.length / 16,
+      roundsMats: new Float32Array(roundsMats),
+      roundsCols: new Float32Array(roundsCols),
+      roundsCount: roundsMats.length / 16,
+      treeTops,
+      cottageMats: new Float32Array(cottageMats),
+      cottageWallCols: new Float32Array(cottageWallCols),
+      cottageRoofCols: new Float32Array(cottageRoofCols),
+      cottageCount: cottageMats.length / 16,
+      millMats: new Float32Array(millMats),
+      millInfos,
+      millCount: millMats.length / 16,
+      toriiMats: new Float32Array(toriiMats),
+      toriiCount: toriiMats.length / 16,
+      lhMats: new Float32Array(lhMats),
+      lhCount: lhMats.length / 16,
+      crystalMats: new Float32Array(crystalMats),
+      crystalCols: new Float32Array(crystalCols),
+      crystalCount: crystalMats.length / 16,
+      flowerMats: new Float32Array(flowerMats),
+      flowerCols: new Float32Array(flowerCols),
+      flowerCount: flowerMats.length / 16,
+      stoneMats: new Float32Array(stoneMats),
+      stoneCount: stoneMats.length / 16,
+    };
+  }
+
   function rebuildPropsForGrid(centerCX, centerCZ) {
+    const biomeKey = getLockedBiome() || 'blend';
+    if (biomeKey !== cachedBiomeKey) {
+      chunkPropCache.clear();
+      cachedBiomeKey = biomeKey;
+    }
+
     let pineIdx = 0;
     let roundIdx = 0;
     let cottageIdx = 0;
@@ -667,244 +1064,127 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     activeWindmills.length = 0;
     activeTreeTops.length = 0;
 
+    const copyMats = (im, src, srcCount, dstStart, maxCount) => {
+      const n = Math.min(srcCount, maxCount - dstStart);
+      if (n <= 0) return 0;
+      im.instanceMatrix.array.set(
+        n * 16 === src.length ? src : src.subarray(0, n * 16),
+        dstStart * 16
+      );
+      return n;
+    };
+    const copyCols = (im, src, n, dstStart) => {
+      if (n <= 0 || !im.instanceColor) return;
+      im.instanceColor.array.set(
+        n * 3 === src.length ? src : src.subarray(0, n * 3),
+        dstStart * 3
+      );
+    };
+
+    const millWallCol = BIOME_TREE_PALETTES.cobalt.walls[0];
+    const millRoofCol = BIOME_TREE_PALETTES.cobalt.roofs[0];
+    const lhWallCol = BIOME_TREE_PALETTES.mint.walls[0];
+
     for (let dz = -GRID_RADIUS; dz <= GRID_RADIUS; dz++) {
       for (let dx = -GRID_RADIUS; dx <= GRID_RADIUS; dx++) {
         const cx = centerCX + dx;
         const cz = centerCZ + dz;
-        const baseX = cx * CHUNK_SIZE - CHUNK_SIZE * 0.5;
-        const baseZ = cz * CHUNK_SIZE - CHUNK_SIZE * 0.5;
-
-        // Trees (biome-colored pines & round blossom/candy crowns)
-        const treeAttempts = 105;
-        for (let i = 0; i < treeAttempts; i++) {
-          const rx = hash2D(cx * 97 + i, cz * 53 + i, 1);
-          const rz = hash2D(cx * 53 + i, cz * 97 + i, 2);
-          const wx = baseX + rx * CHUNK_SIZE;
-          const wz = baseZ + rz * CHUNK_SIZE;
-          const wy = getTerrainHeight(wx, wz);
-
-          if (wy < WATER_LEVEL + 1.4 || wy > 31.0) continue;
-
-          const distRiver = Math.abs(wx - getRiverCenterX(wz));
-          if (distRiver < getRiverHalfWidth(wz) + 5.0) continue;
-
-          getTerrainNormal(wx, wz, _normal);
-          if (_normal.y < 0.82) continue;
-
-          const grove = Math.sin(wx * 0.032) * Math.cos(wz * 0.029);
-          if (grove < -0.25 && hash2D(cx, cz, i + 77) > 0.28) continue;
-
-          sampleBiomeWeights(wx, wz, _bw);
-          const pal = BIOME_TREE_PALETTES[_bw.dominant];
-
-          const yaw = hash2D(cx + i, cz - i, 3) * Math.PI * 2;
-          const s = 0.82 + hash2D(cx - i, cz + i, 4) * 0.68;
-
-          // Sakura & Mint lean more into puffy round blossoms/palms; Cobalt & Starlight balance pines & round crowns
-          const pineChance = _bw.dominant === 'sakura' ? 0.25 : _bw.dominant === 'mint' ? 0.32 : 0.56;
-          const isPine = hash2D(cx + i * 3, cz + i, 5) < pineChance;
-
-          _pos.set(wx, wy - 0.35, wz);
-          _euler.set(0, yaw, 0);
-          _quat.setFromEuler(_euler);
-          _scale.set(s, s * (0.92 + hash2D(i, cx, 6) * 0.25), s);
-          _mat.compose(_pos, _quat, _scale);
-
-          if (isPine && pineIdx < MAX_PINES) {
-            pineTrunks.setMatrixAt(pineIdx, _mat);
-            pineLowers.setMatrixAt(pineIdx, _mat);
-            pineUppers.setMatrixAt(pineIdx, _mat);
-            const cPick = Math.floor(hash2D(cx + i, cz, 7) * pal.pines.length);
-            pineLowers.setColorAt(pineIdx, pal.pines[cPick]);
-            _color.copy(pal.pines[cPick]).multiplyScalar(1.12);
-            pineUppers.setColorAt(pineIdx, _color);
-            activeTreeTops.push({ x: wx, y: wy + 5.8 * s, z: wz, r: 2.7 * s, color: pal.pines[cPick] });
-            pineIdx++;
-          } else if (!isPine && roundIdx < MAX_ROUNDS) {
-            roundTrunks.setMatrixAt(roundIdx, _mat);
-            roundCrowns.setMatrixAt(roundIdx, _mat);
-            const cPick = Math.floor(hash2D(cx, cz + i, 8) * pal.rounds.length);
-            roundCrowns.setColorAt(roundIdx, pal.rounds[cPick]);
-            activeTreeTops.push({ x: wx, y: wy + 4.8 * s, z: wz, r: 2.8 * s, color: pal.rounds[cPick] });
-            roundIdx++;
-          }
+        const key = `${cx},${cz}`;
+        let cp = chunkPropCache.get(key);
+        if (!cp) {
+          cp = buildChunkProps(cx, cz);
+          chunkPropCache.set(key, cp);
         }
 
-        // Colorful pop cottages
-        for (let i = 0; i < 9 && cottageIdx < MAX_COTTAGES; i++) {
-          const rx = hash2D(cx * 31 + i, cz * 71 + i, 21);
-          const rz = hash2D(cx * 71 + i, cz * 31 + i, 22);
-          const wx = baseX + 16 + rx * (CHUNK_SIZE - 32);
-          const wz = baseZ + 16 + rz * (CHUNK_SIZE - 32);
-          const wy = getTerrainHeight(wx, wz);
-          if (wy < WATER_LEVEL + 2.2 || wy > 20.0) continue;
-
-          const distRiver = Math.abs(wx - getRiverCenterX(wz));
-          if (distRiver < getRiverHalfWidth(wz) + 9.0) continue;
-
-          getTerrainNormal(wx, wz, _normal);
-          if (_normal.y < 0.92) continue;
-
-          sampleBiomeWeights(wx, wz, _bw);
-          const pal = BIOME_TREE_PALETTES[_bw.dominant];
-
-          const yaw = hash2D(cx + i, cz + i, 23) * Math.PI * 2;
-          const s = 0.9 + hash2D(cx - i, cz, 24) * 0.32;
-
-          _pos.set(wx, wy - 0.3, wz);
-          _euler.set(0, yaw, 0);
-          _quat.setFromEuler(_euler);
-          _scale.set(s, s, s);
-          _mat.compose(_pos, _quat, _scale);
-
-          cottageWalls.setMatrixAt(cottageIdx, _mat);
-          cottageRoofs.setMatrixAt(cottageIdx, _mat);
-          cottageWins.setMatrixAt(cottageIdx, _mat);
-          cottageWalls.setColorAt(cottageIdx, pal.walls[Math.floor(hash2D(cx + i, cz, 25) * pal.walls.length)]);
-          cottageRoofs.setColorAt(cottageIdx, pal.roofs[Math.floor(hash2D(cx, cz + i, 26) * pal.roofs.length)]);
-          cottageIdx++;
+        const pn = copyMats(pineTrunks, cp.pinesMats, cp.pinesCount, pineIdx, MAX_PINES);
+        if (pn > 0) {
+          copyMats(pineFoliage, cp.pinesMats, pn, pineIdx, MAX_PINES);
+          copyCols(pineFoliage, cp.pinesCols, pn, pineIdx);
+          pineIdx += pn;
         }
 
-        // Biome-Signature Hero Landmarks (1-2 per chunk!)
-        for (let i = 0; i < 5; i++) {
-          const rx = hash2D(cx * 17 + i, cz * 43 + i, 41);
-          const rz = hash2D(cx * 43 + i, cz * 17 + i, 42);
-          const wx = baseX + 22 + rx * (CHUNK_SIZE - 44);
-          const wz = baseZ + 22 + rz * (CHUNK_SIZE - 44);
-          const wy = getTerrainHeight(wx, wz);
+        const rn = copyMats(roundTrunks, cp.roundsMats, cp.roundsCount, roundIdx, MAX_ROUNDS);
+        if (rn > 0) {
+          copyMats(roundCrowns, cp.roundsMats, rn, roundIdx, MAX_ROUNDS);
+          copyCols(roundCrowns, cp.roundsCols, rn, roundIdx);
+          roundIdx += rn;
+        }
 
-          sampleBiomeWeights(wx, wz, _bw);
-          const dom = _bw.dominant;
+        for (let i = 0; i < cp.treeTops.length; i++) {
+          activeTreeTops.push(cp.treeTops[i]);
+        }
 
-          if (dom === 'cobalt' && millIdx < MAX_LANDMARKS) {
-            if (wy < 10.5 || wy > 32.0) continue;
-            getTerrainNormal(wx, wz, _normal);
-            if (_normal.y < 0.9) continue;
+        const cn = copyMats(cottageWalls, cp.cottageMats, cp.cottageCount, cottageIdx, MAX_COTTAGES);
+        if (cn > 0) {
+          copyMats(cottageRoofs, cp.cottageMats, cn, cottageIdx, MAX_COTTAGES);
+          copyMats(cottageWins, cp.cottageMats, cn, cottageIdx, MAX_COTTAGES);
+          copyCols(cottageWalls, cp.cottageWallCols, cn, cottageIdx);
+          copyCols(cottageRoofs, cp.cottageRoofCols, cn, cottageIdx);
+          cottageIdx += cn;
+        }
 
-            const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
-            const s = 1.0 + hash2D(cx, cz + i, 44) * 0.22;
-            _pos.set(wx, wy - 0.4, wz);
-            _euler.set(0, yaw, 0);
-            _quat.setFromEuler(_euler);
-            _scale.set(s, s, s);
-            _mat.compose(_pos, _quat, _scale);
-
-            millTowers.setMatrixAt(millIdx, _mat);
-            millCaps.setMatrixAt(millIdx, _mat);
-            millTowers.setColorAt(millIdx, BIOME_TREE_PALETTES.cobalt.walls[0]);
-            millCaps.setColorAt(millIdx, BIOME_TREE_PALETTES.cobalt.roofs[0]);
-
+        const mn = copyMats(millTowers, cp.millMats, cp.millCount, millIdx, MAX_LANDMARKS);
+        if (mn > 0) {
+          copyMats(millCaps, cp.millMats, mn, millIdx, MAX_LANDMARKS);
+          for (let i = 0; i < mn; i++) {
+            millTowers.setColorAt(millIdx + i, millWallCol);
+            millCaps.setColorAt(millIdx + i, millRoofCol);
+            const info = cp.millInfos[i];
             activeWindmills.push({
-              index: millIdx,
-              x: wx + Math.sin(yaw) * 1.75 * s,
-              y: wy + 7.6 * s,
-              z: wz + Math.cos(yaw) * 1.75 * s,
-              yaw,
-              scale: s,
-              phase: hash2D(cx + i, cz - i, 45) * Math.PI * 2,
-              speed: 0.8 + hash2D(cx, cz, 46 + i) * 0.5,
+              index: millIdx + i,
+              x: info.x,
+              y: info.y,
+              z: info.z,
+              yaw: info.yaw,
+              scale: info.scale,
+              phase: info.phase,
+              speed: info.speed,
             });
-            millIdx++;
-            break;
-          } else if (dom === 'sakura' && toriiIdx < MAX_LANDMARKS) {
-            if (wy < 5.0 || wy > 30.0) continue;
-            getTerrainNormal(wx, wz, _normal);
-            if (_normal.y < 0.88) continue;
-
-            const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
-            const s = 0.95 + hash2D(cx, cz + i, 44) * 0.35;
-            _pos.set(wx, wy - 0.5, wz);
-            _euler.set(0, yaw, 0);
-            _quat.setFromEuler(_euler);
-            _scale.set(s, s, s);
-            _mat.compose(_pos, _quat, _scale);
-
-            toriiGates.setMatrixAt(toriiIdx, _mat);
-            toriiIdx++;
-            if (toriiIdx >= MAX_LANDMARKS) break;
-          } else if (dom === 'mint' && lhIdx < MAX_LANDMARKS) {
-            if (wy < 2.0 || wy > 22.0) continue;
-            getTerrainNormal(wx, wz, _normal);
-            if (_normal.y < 0.88) continue;
-
-            const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
-            const s = 0.95 + hash2D(cx, cz + i, 44) * 0.25;
-            _pos.set(wx, wy - 0.4, wz);
-            _euler.set(0, yaw, 0);
-            _quat.setFromEuler(_euler);
-            _scale.set(s, s, s);
-            _mat.compose(_pos, _quat, _scale);
-
-            lhTowers.setMatrixAt(lhIdx, _mat);
-            lhStripes.setMatrixAt(lhIdx, _mat);
-            lhBeacons.setMatrixAt(lhIdx, _mat);
-            lhCaps.setMatrixAt(lhIdx, _mat);
-            lhTowers.setColorAt(lhIdx, BIOME_TREE_PALETTES.mint.walls[0]);
-            lhIdx++;
-            break;
-          } else if (dom === 'starlight' && crystalIdx < MAX_LANDMARKS * 2) {
-            if (wy < 2.5 || wy > 30.0) continue;
-
-            const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
-            const s = 0.85 + hash2D(cx, cz + i, 44) * 0.65;
-            _pos.set(wx, wy - 0.5, wz);
-            _euler.set(0, yaw, 0);
-            _quat.setFromEuler(_euler);
-            _scale.set(s, s, s);
-            _mat.compose(_pos, _quat, _scale);
-
-            crystalSpires.setMatrixAt(crystalIdx, _mat);
-            crystalSpires.setColorAt(
-              crystalIdx,
-              CRYSTAL_COLORS[Math.floor(hash2D(cx + i, cz - i, 48) * CRYSTAL_COLORS.length)]
-            );
-            crystalIdx++;
           }
+          millIdx += mn;
         }
 
-        // Biome-tinted wildflowers
-        for (let i = 0; i < 52 && flowerIdx < MAX_FLOWERS; i++) {
-          const rx = hash2D(cx * 61 + i, cz * 29 + i, 61);
-          const rz = hash2D(cx * 29 + i, cz * 61 + i, 62);
-          const wx = baseX + rx * CHUNK_SIZE;
-          const wz = baseZ + rz * CHUNK_SIZE;
-          const wy = getTerrainHeight(wx, wz);
-          if (wy < WATER_LEVEL + 1.0 || wy > 18.0) continue;
+        const tn = copyMats(toriiGates, cp.toriiMats, cp.toriiCount, toriiIdx, MAX_LANDMARKS);
+        toriiIdx += tn;
 
-          sampleBiomeWeights(wx, wz, _bw);
-          const pal = BIOME_TREE_PALETTES[_bw.dominant];
-
-          const s = 0.65 + hash2D(cx + i, cz, 63) * 0.9;
-          _pos.set(wx, wy - 0.05, wz);
-          _euler.set(0, hash2D(cx, cz + i, 64) * Math.PI * 2, 0);
-          _quat.setFromEuler(_euler);
-          _scale.set(s, s, s);
-          _mat.compose(_pos, _quat, _scale);
-
-          flowers.setMatrixAt(flowerIdx, _mat);
-          flowers.setColorAt(flowerIdx, pal.flowers[Math.floor(hash2D(cx + i, cz + i, 65) * pal.flowers.length)]);
-          flowerIdx++;
+        const ln = copyMats(lhTowers, cp.lhMats, cp.lhCount, lhIdx, MAX_LANDMARKS);
+        if (ln > 0) {
+          copyMats(lhAccents, cp.lhMats, ln, lhIdx, MAX_LANDMARKS);
+          copyMats(lhBeacons, cp.lhMats, ln, lhIdx, MAX_LANDMARKS);
+          for (let i = 0; i < ln; i++) {
+            lhTowers.setColorAt(lhIdx + i, lhWallCol);
+          }
+          lhIdx += ln;
         }
 
-        // Smooth shoreline stones
-        for (let i = 0; i < 18 && stoneIdx < MAX_STONES; i++) {
-          const rz = hash2D(cx * 19 + i, cz * 83 + i, 81);
-          const wz = baseZ + rz * CHUNK_SIZE;
-          const side = hash2D(cx + i, cz, 82) > 0.5 ? 1 : -1;
-          const offset = getRiverHalfWidth(wz) * (0.95 + hash2D(cx, cz + i, 83) * 0.55);
-          const wx = getRiverCenterX(wz) + side * offset;
-          if (wx < baseX || wx > baseX + CHUNK_SIZE) continue;
-          const wy = getTerrainHeight(wx, wz);
-          if (wy < WATER_LEVEL - 0.5 || wy > WATER_LEVEL + 2.4) continue;
+        const crn = copyMats(
+          crystalSpires,
+          cp.crystalMats,
+          cp.crystalCount,
+          crystalIdx,
+          MAX_LANDMARKS * 2
+        );
+        if (crn > 0) {
+          copyCols(crystalSpires, cp.crystalCols, crn, crystalIdx);
+          crystalIdx += crn;
+        }
 
-          const s = 0.65 + hash2D(cx + i, cz - i, 84) * 1.1;
-          _pos.set(wx, wy - 0.15, wz);
-          _euler.set(0, hash2D(cx, cz, 85 + i) * Math.PI * 2, 0);
-          _quat.setFromEuler(_euler);
-          _scale.set(s, s * 0.75, s);
-          _mat.compose(_pos, _quat, _scale);
-          stones.setMatrixAt(stoneIdx, _mat);
-          stoneIdx++;
+        const fn = copyMats(flowers, cp.flowerMats, cp.flowerCount, flowerIdx, MAX_FLOWERS);
+        if (fn > 0) {
+          copyCols(flowers, cp.flowerCols, fn, flowerIdx);
+          flowerIdx += fn;
+        }
+
+        const sn = copyMats(stones, cp.stoneMats, cp.stoneCount, stoneIdx, MAX_STONES);
+        stoneIdx += sn;
+      }
+    }
+
+    // Evict distant cached chunks to keep memory tiny
+    if (chunkPropCache.size > 16) {
+      for (const [k, v] of chunkPropCache) {
+        if (Math.abs(v.cx - centerCX) > 2 || Math.abs(v.cz - centerCZ) > 2) {
+          chunkPropCache.delete(k);
         }
       }
     }
@@ -916,8 +1196,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     };
 
     finalize(pineTrunks, pineIdx);
-    finalize(pineLowers, pineIdx, true);
-    finalize(pineUppers, pineIdx, true);
+    finalize(pineFoliage, pineIdx, true);
     finalize(roundTrunks, roundIdx);
     finalize(roundCrowns, roundIdx, true);
     finalize(cottageWalls, cottageIdx, true);
@@ -928,9 +1207,8 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     millBlades.count = millIdx;
     finalize(toriiGates, toriiIdx);
     finalize(lhTowers, lhIdx, true);
-    finalize(lhStripes, lhIdx);
+    finalize(lhAccents, lhIdx);
     finalize(lhBeacons, lhIdx);
-    finalize(lhCaps, lhIdx);
     finalize(crystalSpires, crystalIdx, true);
     finalize(flowers, flowerIdx, true);
     finalize(stones, stoneIdx);
@@ -979,6 +1257,8 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   function forceRebuild(playerPos) {
     currentCenterCX = Infinity;
     currentCenterCZ = Infinity;
+    chunkPropCache.clear();
+    cachedBiomeKey = null;
     chunks.forEach((c) => {
       c.cx = Infinity;
       c.cz = Infinity;
@@ -1013,6 +1293,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   }
 
   function dispose() {
+    chunkPropCache.clear();
     chunks.forEach((c) => c.mesh.geometry.dispose());
     outerSkirt.mesh.geometry.dispose();
     terrainMat.dispose();
@@ -1020,8 +1301,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     waterMat.dispose();
     [
       pineTrunkGeo,
-      pineLowerGeo,
-      pineUpperGeo,
+      pineFoliageGeo,
       roundTrunkGeo,
       roundCrownGeo,
       cottageWallGeo,
@@ -1032,9 +1312,8 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       millBladesGeo,
       toriiGeo,
       lhTowerGeo,
-      lhStripeGeo,
+      lhAccentGeo,
       lhBeaconGeo,
-      lhCapGeo,
       crystalGeo,
       flowerGeo,
       stoneGeo,

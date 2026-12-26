@@ -26,8 +26,9 @@ export function sampleCloudAltitude(worldY, out = _cloudSampleScratch) {
 const SKY_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldDir;
   void main() {
-    vWorldDir = normalize(position);
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vWorldDir = position;
+    vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_Position = clipPos.xyww;
   }
 `;
 
@@ -65,7 +66,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     sky = mix(sky, upperZenith, highMix);
 
     // Soft atmospheric blush hovering gently above the horizon veil
-    float blushBand = exp(-pow((h - 0.11) * 4.8, 2.0));
+    float blushD = (h - 0.11) * 4.8;
+    float blushBand = exp(-(blushD * blushD));
     sky = mix(sky, uHorizonBlush, blushBand * 0.40);
 
     // Radiant sunlit mist rim where the horizon meets the terrain vista & endless Cloud Sea
@@ -74,20 +76,21 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     sky = mix(sky, uHorizonFogColor, horizonVeil);
 
     // Staggered comic halftone dot matrix rising softly from the lower sky
-    if (uHalftoneGlobal > 0.01) {
+    if (uHalftoneGlobal > 0.01 && h > -0.03 && h < 0.46) {
       float dotBand = smoothstep(0.46, 0.02, h) * smoothstep(-0.03, 0.06, h);
-      vec2 grid = fract(gl_FragCoord.xy / 11.0);
-      vec2 grid2 = fract((gl_FragCoord.xy + vec2(5.5, 5.5)) / 11.0);
+      vec2 grid = fract(gl_FragCoord.xy * (1.0 / 11.0));
+      vec2 grid2 = fract((gl_FragCoord.xy + vec2(5.5, 5.5)) * (1.0 / 11.0));
       float d1 = 1.0 - smoothstep(0.11, 0.17, length(grid - 0.5));
       float d2 = 1.0 - smoothstep(0.11, 0.17, length(grid2 - 0.5));
       float dots = max(d1, d2) * dotBand * 0.20 * uHalftoneGlobal;
       sky = mix(sky, vec3(1.0, 0.99, 0.98), dots);
     }
 
-    // Crisp comic sun / moon disc + concentric halo rings
-    vec3 sunDir = normalize(uSunDirection);
-    float sunDot = max(dot(dir, sunDir), 0.0);
-    float sunGlow = pow(sunDot, 7.0) * (0.26 + uAboveClouds * 0.12);
+    // Crisp comic sun / moon disc + concentric halo rings (uSunDirection is pre-normalized)
+    float sunDot = max(dot(dir, uSunDirection), 0.0);
+    float s2 = sunDot * sunDot;
+    float s4 = s2 * s2;
+    float sunGlow = (s4 * s2 * sunDot) * (0.26 + uAboveClouds * 0.12);
     float outerRing = smoothstep(0.986, 0.988, sunDot) - smoothstep(0.989, 0.991, sunDot);
     float innerHalo = smoothstep(0.992, 0.996, sunDot) * 0.4;
     float sunDisc = smoothstep(0.9966, 0.9974, sunDot);
@@ -145,12 +148,15 @@ export function createSkySystem(scene, atmosphere, sharedUniforms) {
     fragmentShader: SKY_FRAGMENT_SHADER,
     uniforms: skyUniforms,
     side: THREE.BackSide,
+    depthTest: true,
     depthWrite: false,
+    depthFunc: THREE.LessEqualDepth,
     fog: false,
   });
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.frustumCulled = false;
-  skyMesh.renderOrder = -10;
+  // Draw sky LAST in opaque queue (after terrain, props & plane) so GPU Early-Z skips occluded sky pixels!
+  skyMesh.renderOrder = 100;
   scene.add(skyMesh);
 
   function update(dt, playerPos, currentAtmo, cameraPos = playerPos) {

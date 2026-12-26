@@ -210,7 +210,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   particlesMesh.frustumCulled = false;
   particlesMesh.renderOrder = 4;
   particlesMesh.layers.set(1);
-  particlesMesh.count = MAX_PARTICLES;
+  particlesMesh.count = AMBIENT_MOTES;
   group.add(particlesMesh);
 
   const particles = [];
@@ -240,13 +240,22 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   }
   if (particlesMesh.instanceColor) particlesMesh.instanceColor.needsUpdate = true;
 
-  let nextParticleSlot = AMBIENT_MOTES;
+  // Compact active burst particles in [AMBIENT_MOTES .. AMBIENT_MOTES + activeBurstCount)
+  let activeBurstCount = 0;
+  let overflowBurstSlot = AMBIENT_MOTES;
+  let particleColorsDirty = false;
 
   function spawnParticle(x, y, z, vx, vy, vz, life, size, color) {
-    const slot = nextParticleSlot;
+    let slot;
+    if (AMBIENT_MOTES + activeBurstCount < MAX_PARTICLES) {
+      slot = AMBIENT_MOTES + activeBurstCount;
+      activeBurstCount++;
+    } else {
+      slot = overflowBurstSlot;
+      overflowBurstSlot++;
+      if (overflowBurstSlot >= MAX_PARTICLES) overflowBurstSlot = AMBIENT_MOTES;
+    }
     const p = particles[slot];
-    nextParticleSlot++;
-    if (nextParticleSlot >= MAX_PARTICLES) nextParticleSlot = AMBIENT_MOTES;
 
     p.active = true;
     p.x = x;
@@ -265,7 +274,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     p.size = size;
     p.color.copy(color);
     particlesMesh.setColorAt(slot, p.color);
-    if (particlesMesh.instanceColor) particlesMesh.instanceColor.needsUpdate = true;
+    particleColorsDirty = true;
   }
 
   function spawnBurst(x, y, z, count = 24, palette = CONFETTI_COLORS, speedMul = 1.0) {
@@ -415,18 +424,29 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
   let currentCenterCX = Infinity;
   let currentCenterCZ = Infinity;
   let skimEmitTimer = 0;
+  let ringColorsDirty = true;
+  let lastRingVisCount = -1;
+  let lastThermalMask = -1;
 
-  function syncThermalMatrices() {
+  function syncThermalMatrices(px = 0, pz = 0, useDistanceCull = false) {
+    const maxDistSq = 270.0 * 270.0;
+    let visCount = 0;
     for (let i = 0; i < activeThermals.length; i++) {
       const th = activeThermals[i];
+      if (useDistanceCull) {
+        const dx = px - th.x;
+        const dz = pz - th.z;
+        if (dx * dx + dz * dz > maxDistSq) continue;
+      }
       const h = Math.max(40, (th.topY || th.y + 76) - th.y);
       _pos.set(th.x, th.y, th.z);
       _quat.identity();
       _scale.set(1, h, 1);
       _mat.compose(_pos, _quat, _scale);
-      thermalsMesh.setMatrixAt(i, _mat);
+      thermalsMesh.setMatrixAt(visCount, _mat);
+      visCount++;
     }
-    thermalsMesh.count = activeThermals.length;
+    thermalsMesh.count = visCount;
     thermalsMesh.instanceMatrix.needsUpdate = true;
   }
 
@@ -448,6 +468,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     for (let i = 0; i < courseThermals.length && activeThermals.length < MAX_THERMALS; i++) {
       activeThermals.push({ ...courseThermals[i] });
     }
+    ringColorsDirty = true;
+    lastRingVisCount = -1;
+    lastThermalMask = -1;
     syncThermalMatrices();
   }
 
@@ -459,6 +482,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     activeThermals.length = 0;
     currentCenterCX = Infinity;
     currentCenterCZ = Infinity;
+    ringColorsDirty = true;
+    lastRingVisCount = -1;
+    lastThermalMask = -1;
     thermalsMesh.count = 0;
     outerRingsMesh.count = 0;
     innerHalosMesh.count = 0;
@@ -617,6 +643,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       }
     }
 
+    ringColorsDirty = true;
+    lastRingVisCount = -1;
+    lastThermalMask = -1;
     syncThermalMatrices();
   }
 
@@ -625,6 +654,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     starterRings.length = 0;
     currentCenterCX = Infinity;
     currentCenterCZ = Infinity;
+    ringColorsDirty = true;
+    lastRingVisCount = -1;
+    lastThermalMask = -1;
   }
 
   function update(dt, elapsedTime, planeState, mode, callbacks, ringCatchRadius = 6.0) {
@@ -648,6 +680,8 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     let bestPan = 0;
     let bestHeightRatio = 0;
     let bestCoreRatio = 0;
+    let visibleThermalMask = 0;
+    const thermalVisDistSq = 270.0 * 270.0;
     const rightX = Math.cos(planeState.yaw || 0);
     const rightZ = -Math.sin(planeState.yaw || 0);
 
@@ -656,6 +690,9 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       const dx = px - th.x;
       const dz = pz - th.z;
       const distSq = dx * dx + dz * dz;
+      if (distSq <= thermalVisDistSq) {
+        visibleThermalMask |= 1 << i;
+      }
       const maxListenDist = th.radius + 48.0;
       if (distSq > maxListenDist * maxListenDist) continue;
 
@@ -713,6 +750,11 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       }
     }
 
+    if (visibleThermalMask !== lastThermalMask) {
+      lastThermalMask = visibleThermalMask;
+      syncThermalMatrices(px, pz, true);
+    }
+
     thermalTelemetry.strength = thermalStrength;
     thermalTelemetry.proximity = bestProximity;
     thermalTelemetry.pan = bestPan;
@@ -721,36 +763,47 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
 
     // Animate & check golden coin wind rings (respects Ring Magnet upgrade radius!)
     const catchSq = ringCatchRadius * ringCatchRadius;
+    const haloVisDistSq = 205.0 * 205.0; // Matches RING_HALO_FRAGMENT_SHADER 188m fade + camera chase offset
     const nextTargetRing = courseMode ? getNextUncollectedRing() : null;
     let visibleRingIdx = 0;
+    let visibleHaloIdx = 0;
+    let haloColorChanged = false;
+    const haloColorArr = innerHalosMesh.instanceColor ? innerHalosMesh.instanceColor.array : null;
+
     for (let i = 0; i < activeRings.length; i++) {
       const r = activeRings[i];
+      let bobY = 0;
 
       if (r.collected) {
         r.collectAnim += dt * 2.5;
-        if (r.collectAnim >= 1.0) continue;
-      } else if (mode === 'playing') {
-        const bobY = Math.sin(elapsedTime * 1.7 + r.phase) * 0.75;
-        const dx = px - r.x;
-        const dy = py - (r.y + bobY);
-        const dz = pz - r.z;
-        if (dx * dx + dy * dy + dz * dz < catchSq) {
-          r.collected = true;
-          r.collectAnim = 0.01;
-          if (!courseMode) {
-            collectedIds.add(r.id);
-            if (collectedIds.size > 400) {
-              const first = collectedIds.values().next().value;
-              collectedIds.delete(first);
+        if (r.collectAnim >= 1.0) {
+          ringColorsDirty = true;
+          continue;
+        }
+        bobY = Math.sin(elapsedTime * 1.7 + r.phase) * 0.75;
+      } else {
+        bobY = Math.sin(elapsedTime * 1.7 + r.phase) * 0.75;
+        if (mode === 'playing') {
+          const dx = px - r.x;
+          const dy = py - (r.y + bobY);
+          const dz = pz - r.z;
+          if (dx * dx + dy * dy + dz * dz < catchSq) {
+            r.collected = true;
+            r.collectAnim = 0.01;
+            if (!courseMode) {
+              collectedIds.add(r.id);
+              if (collectedIds.size > 400) {
+                const first = collectedIds.values().next().value;
+                collectedIds.delete(first);
+              }
             }
+            const stylish = Boolean(planeState.isBarrelRolling);
+            spawnBurst(r.x, r.y + bobY, r.z, stylish ? 36 : 26, CONFETTI_COLORS, stylish ? 1.28 : 1.05);
+            if (callbacks.onRingCollect) callbacks.onRingCollect(stylish, r);
           }
-          const stylish = Boolean(planeState.isBarrelRolling);
-          spawnBurst(r.x, r.y + bobY, r.z, stylish ? 36 : 26, CONFETTI_COLORS, stylish ? 1.28 : 1.05);
-          if (callbacks.onRingCollect) callbacks.onRingCollect(stylish, r);
         }
       }
 
-      const bobY = Math.sin(elapsedTime * 1.7 + r.phase) * 0.75;
       const isNext = nextTargetRing === r && !r.collected;
       const nextPulse = isNext ? 1.08 + Math.sin(elapsedTime * 5.2) * 0.07 : 1.0;
       const scaleVal = r.collected
@@ -765,17 +818,58 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       _mat.compose(_pos, _quat, _scale);
 
       outerRingsMesh.setMatrixAt(visibleRingIdx, _mat);
-      innerHalosMesh.setMatrixAt(visibleRingIdx, _mat);
-      outerRingsMesh.setColorAt(visibleRingIdx, r.style === 'roll' ? ROLL_RING_COLOR : GOLD_RING_COLOR);
-      innerHalosMesh.setColorAt(visibleRingIdx, r.style === 'roll' ? ROLL_HALO_COLOR : GOLD_HALO_COLOR);
+      if (ringColorsDirty || visibleRingIdx >= lastRingVisCount) {
+        outerRingsMesh.setColorAt(visibleRingIdx, r.style === 'roll' ? ROLL_RING_COLOR : GOLD_RING_COLOR);
+      }
       visibleRingIdx++;
+
+      // Skip emitting inner halo instances beyond shader's 188m fade cutoff
+      const hdx = px - r.x;
+      const hdz = pz - r.z;
+      if (hdx * hdx + hdz * hdz <= haloVisDistSq) {
+        innerHalosMesh.setMatrixAt(visibleHaloIdx, _mat);
+        const hCol = r.style === 'roll' ? ROLL_HALO_COLOR : GOLD_HALO_COLOR;
+        const hOff = visibleHaloIdx * 3;
+        if (
+          haloColorArr &&
+          (haloColorArr[hOff] !== hCol.r ||
+            haloColorArr[hOff + 1] !== hCol.g ||
+            haloColorArr[hOff + 2] !== hCol.b)
+        ) {
+          haloColorArr[hOff] = hCol.r;
+          haloColorArr[hOff + 1] = hCol.g;
+          haloColorArr[hOff + 2] = hCol.b;
+          haloColorChanged = true;
+        }
+        visibleHaloIdx++;
+      }
     }
+
+    const ringCountChanged = visibleRingIdx !== lastRingVisCount;
+    lastRingVisCount = visibleRingIdx;
     outerRingsMesh.count = visibleRingIdx;
-    innerHalosMesh.count = visibleRingIdx;
-    outerRingsMesh.instanceMatrix.needsUpdate = true;
-    innerHalosMesh.instanceMatrix.needsUpdate = true;
-    if (outerRingsMesh.instanceColor) outerRingsMesh.instanceColor.needsUpdate = true;
-    if (innerHalosMesh.instanceColor) innerHalosMesh.instanceColor.needsUpdate = true;
+    innerHalosMesh.count = visibleHaloIdx;
+    if (visibleRingIdx > 0) {
+      outerRingsMesh.instanceMatrix.clearUpdateRanges();
+      outerRingsMesh.instanceMatrix.addUpdateRange(0, visibleRingIdx * 16);
+      outerRingsMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (visibleHaloIdx > 0) {
+      innerHalosMesh.instanceMatrix.clearUpdateRanges();
+      innerHalosMesh.instanceMatrix.addUpdateRange(0, visibleHaloIdx * 16);
+      innerHalosMesh.instanceMatrix.needsUpdate = true;
+    }
+    if ((ringColorsDirty || ringCountChanged) && outerRingsMesh.instanceColor) {
+      outerRingsMesh.instanceColor.clearUpdateRanges();
+      if (visibleRingIdx > 0) outerRingsMesh.instanceColor.addUpdateRange(0, visibleRingIdx * 3);
+      outerRingsMesh.instanceColor.needsUpdate = true;
+      ringColorsDirty = false;
+    }
+    if (haloColorChanged && innerHalosMesh.instanceColor && visibleHaloIdx > 0) {
+      innerHalosMesh.instanceColor.clearUpdateRanges();
+      innerHalosMesh.instanceColor.addUpdateRange(0, visibleHaloIdx * 3);
+      innerHalosMesh.instanceColor.needsUpdate = true;
+    }
 
     // Risk-reward ground/water skim spray
     if (planeState.isSkimming && mode === 'playing') {
@@ -786,66 +880,83 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       }
     }
 
-    // Update all pooled particles
+    // Update compacted active particles (54 ambient motes + only currently alive burst particles!)
     const moteSpan = 98;
     const halfMoteSpan = moteSpan * 0.5;
-    for (let i = 0; i < MAX_PARTICLES; i++) {
+    for (let i = 0; i < AMBIENT_MOTES; i++) {
       const p = particles[i];
-      if (!p.active) {
-        _scale.set(0, 0, 0);
-        _mat.compose(_pos.set(0, -999, 0), _quat.identity(), _scale);
-        particlesMesh.setMatrixAt(i, _mat);
+      p.y += p.vy * dt;
+      p.x += Math.sin(elapsedTime * 0.75 + i) * 0.7 * dt;
+      p.z += Math.cos(elapsedTime * 0.65 + i) * 0.7 * dt;
+
+      if (p.x - px > halfMoteSpan) p.x -= moteSpan;
+      else if (p.x - px < -halfMoteSpan) p.x += moteSpan;
+      if (p.z - pz > halfMoteSpan) p.z -= moteSpan;
+      else if (p.z - pz < -halfMoteSpan) p.z += moteSpan;
+      if (p.y - py > 34) p.y -= 68;
+      else if (p.y - py < -34) p.y += 68;
+
+      const twinkle = 0.72 + 0.3 * Math.sin(elapsedTime * 2.6 + i * 1.7);
+      _pos.set(p.x, p.y, p.z);
+      _euler.set(elapsedTime + i, elapsedTime * 0.9 + i, 0);
+      _quat.setFromEuler(_euler);
+      _scale.setScalar(p.size * twinkle);
+      _mat.compose(_pos, _quat, _scale);
+      particlesMesh.setMatrixAt(i, _mat);
+    }
+
+    let burstEnd = AMBIENT_MOTES + activeBurstCount;
+    let bi = AMBIENT_MOTES;
+    while (bi < burstEnd) {
+      const p = particles[bi];
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        burstEnd--;
+        activeBurstCount--;
+        if (bi < burstEnd) {
+          // O(1) swap with last alive burst particle & sync its color slot
+          const lastP = particles[burstEnd];
+          particles[bi] = lastP;
+          particles[burstEnd] = p;
+          particlesMesh.setColorAt(bi, lastP.color);
+          particleColorsDirty = true;
+        }
         continue;
       }
 
-      if (p.isMote) {
-        p.y += p.vy * dt;
-        p.x += Math.sin(elapsedTime * 0.75 + i) * 0.7 * dt;
-        p.z += Math.cos(elapsedTime * 0.65 + i) * 0.7 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.vy -= 4.2 * dt;
+      p.vx *= 1 - 1.35 * dt;
+      p.vz *= 1 - 1.35 * dt;
+      p.rx += p.vrx * dt;
+      p.ry += p.vry * dt;
 
-        if (p.x - px > halfMoteSpan) p.x -= moteSpan;
-        else if (p.x - px < -halfMoteSpan) p.x += moteSpan;
-        if (p.z - pz > halfMoteSpan) p.z -= moteSpan;
-        else if (p.z - pz < -halfMoteSpan) p.z += moteSpan;
-        if (p.y - py > 34) p.y -= 68;
-        else if (p.y - py < -34) p.y += 68;
-
-        const twinkle = 0.72 + 0.3 * Math.sin(elapsedTime * 2.6 + i * 1.7);
-        _pos.set(p.x, p.y, p.z);
-        _euler.set(elapsedTime + i, elapsedTime * 0.9 + i, 0);
-        _quat.setFromEuler(_euler);
-        _scale.setScalar(p.size * twinkle);
-        _mat.compose(_pos, _quat, _scale);
-        particlesMesh.setMatrixAt(i, _mat);
-      } else {
-        p.age += dt;
-        if (p.age >= p.life) {
-          p.active = false;
-          _scale.set(0, 0, 0);
-          _mat.compose(_pos.set(0, -999, 0), _quat.identity(), _scale);
-          particlesMesh.setMatrixAt(i, _mat);
-          continue;
-        }
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.z += p.vz * dt;
-        p.vy -= 4.2 * dt;
-        p.vx *= 1 - 1.35 * dt;
-        p.vz *= 1 - 1.35 * dt;
-        p.rx += p.vrx * dt;
-        p.ry += p.vry * dt;
-
-        const lifeRatio = 1.0 - p.age / p.life;
-        const s = p.size * Math.sin(lifeRatio * Math.PI * 0.5);
-        _pos.set(p.x, p.y, p.z);
-        _euler.set(p.rx, p.ry, p.rz);
-        _quat.setFromEuler(_euler);
-        _scale.setScalar(Math.max(0.01, s));
-        _mat.compose(_pos, _quat, _scale);
-        particlesMesh.setMatrixAt(i, _mat);
-      }
+      const lifeRatio = 1.0 - p.age / p.life;
+      const s = p.size * Math.sin(lifeRatio * Math.PI * 0.5);
+      _pos.set(p.x, p.y, p.z);
+      _euler.set(p.rx, p.ry, p.rz);
+      _quat.setFromEuler(_euler);
+      _scale.setScalar(Math.max(0.01, s));
+      _mat.compose(_pos, _quat, _scale);
+      particlesMesh.setMatrixAt(bi, _mat);
+      bi++;
     }
+
+    const totalActiveParticles = AMBIENT_MOTES + activeBurstCount;
+    particlesMesh.count = totalActiveParticles;
+    particlesMesh.instanceMatrix.clearUpdateRanges();
+    particlesMesh.instanceMatrix.addUpdateRange(0, totalActiveParticles * 16);
     particlesMesh.instanceMatrix.needsUpdate = true;
+
+    if (particleColorsDirty && particlesMesh.instanceColor) {
+      particlesMesh.instanceColor.clearUpdateRanges();
+      particlesMesh.instanceColor.addUpdateRange(0, totalActiveParticles * 3);
+      particlesMesh.instanceColor.needsUpdate = true;
+      particleColorsDirty = false;
+    }
 
     return thermalStrength;
   }

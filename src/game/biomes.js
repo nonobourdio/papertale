@@ -307,6 +307,41 @@ function blendFourColors(out, key, weights) {
  * Smoothly blends current atmosphere toward weighted biome mix (+ optional event mood override).
  */
 export function updateAtmosphereFromWeights(current, weights, alpha, eventMood = null) {
+  // Fast O(1) exit when locked to a single biome with no event mood and already snapped
+  if (lockedBiomeId && !eventMood) {
+    if (current._convergedBiome === lockedBiomeId) return;
+    if (alpha >= 0.999) {
+      const b = BIOMES[lockedBiomeId];
+      current.skyZenith.copy(b.skyZenith);
+      current.skyMid.copy(b.skyMid);
+      current.skyHorizon.copy(b.skyHorizon);
+      current.horizonBlush.copy(b.horizonBlush);
+      current.sunColor.copy(b.sunColor);
+      current.sunRingColor.copy(b.sunRingColor);
+      current.fogColor.copy(b.fogColor);
+      current.sunLightColor.copy(b.sunLightColor);
+      current.shadowTint.copy(b.shadowTint);
+      current.halftoneTint.copy(b.halftoneTint);
+      current.rimCyan.copy(b.rimCyan);
+      current.rimPink.copy(b.rimPink);
+      current.waterDeep.copy(b.waterDeep);
+      current.waterShallow.copy(b.waterShallow);
+      current.waterFoam.copy(b.waterFoam);
+      current.waterSpec.copy(b.waterSpec);
+      current.cloudTop.copy(b.cloudTop);
+      current.cloudBelly.copy(b.cloudBelly);
+      current.outlineColor.copy(b.outlineColor);
+      current.windowGlow.copy(b.windowGlow);
+      current.sunDirection.copy(b.sunDirection);
+      current.starVisibility = b.starVisibility;
+      current.fogDensity = b.fogDensity;
+      current.windowEmissive = b.windowEmissive;
+      current._convergedBiome = lockedBiomeId;
+      return;
+    }
+  }
+  current._convergedBiome = null;
+
   const stepColor = (key) => {
     blendFourColors(_tmpColor, key, weights);
     if (eventMood && eventMood[key]) {

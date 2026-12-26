@@ -368,6 +368,12 @@ function buildOrigamiPlaneMesh(sharedUniforms, paperTex, planeDef) {
   materials.push(inkLineMat);
   root.add(new THREE.LineSegments(inkLinesGeo, inkLineMat));
 
+  // Draw foreground origami plane early in opaque queue so Early-Z skips occluded terrain/sky behind it
+  for (let i = 0; i < root.children.length; i++) {
+    const child = root.children[i];
+    if (child.isMesh) child.renderOrder = -2;
+  }
+
   const dispose = () => {
     geometries.forEach((g) => g.dispose());
     materials.forEach((m) => m.dispose());
