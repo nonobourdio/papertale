@@ -64,6 +64,7 @@ const breezeFillStripes = document.getElementById('breeze-fill-stripes');
 const rollPillBtn = document.getElementById('roll-pill-btn');
 const rollFill = document.getElementById('roll-fill');
 const touchRollBtn = document.getElementById('touch-roll-btn');
+const touchRollFill = document.getElementById('touch-roll-fill');
 const touchBoostBtn = document.getElementById('touch-boost-btn');
 const dragIndicator = document.getElementById('drag-indicator');
 const dragKnob = document.getElementById('drag-knob');
@@ -1140,6 +1141,9 @@ const game = createGame(canvas, {
     if (nextRollScale !== hudCache.rollScale) {
       hudCache.rollScale = nextRollScale;
       rollFill.style.transform = `scaleX(${nextRollScale})`;
+      if (touchRollFill) {
+        touchRollFill.style.transform = `scaleY(${nextRollScale})`;
+      }
     }
     const rollReadyState = !isRolling && rollReady >= 0.999;
     if (rollReadyState !== hudCache.rollReadyState) {
@@ -1155,11 +1159,13 @@ const game = createGame(canvas, {
     if (rollLeft !== hudCache.rollLeft) {
       hudCache.rollLeft = rollLeft;
       rollPillBtn.classList.toggle('roll-left', rollLeft);
+      touchRollBtn.classList.toggle('roll-left', rollLeft);
     }
     const rollRight = isRolling && data.barrelRollDir >= 0;
     if (rollRight !== hudCache.rollRight) {
       hudCache.rollRight = rollRight;
       rollPillBtn.classList.toggle('roll-right', rollRight);
+      touchRollBtn.classList.toggle('roll-right', rollRight);
     }
     const rollRecharging = !isRolling && rollReady < 0.999;
     if (rollRecharging !== hudCache.rollRecharging) {

@@ -1631,32 +1631,61 @@ body {
 .touch-roll-btn,
 .touch-boost-btn {
   position: absolute;
-  right: 16px;
+  right: max(16px, env(safe-area-inset-right));
   z-index: 24;
-  min-width: 82px;
-  padding: 12px 18px;
-  border-radius: 999px;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  isolation: isolate;
   color: var(--ink);
   border: 2.5px solid var(--ink);
   box-shadow:
     3px 3px 0 0 var(--cyan),
     -2px -2px 0 0 var(--pink);
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  cursor: pointer;
   touch-action: manipulation;
-  transition: transform 0.22s var(--spring), opacity 0.16s ease, background-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 0.22s var(--spring),
+    opacity 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.touch-btn-icon {
+  position: relative;
+  z-index: 1;
+  display: block;
+  flex-shrink: 0;
+  pointer-events: none;
+  transition: transform 0.22s var(--spring);
 }
 
 .touch-boost-btn {
-  bottom: 18px;
+  bottom: calc(18px + env(safe-area-inset-bottom));
   background: var(--star);
+  transform: rotate(3deg);
+}
+
+.touch-boost-btn:active {
+  transform: translate(2px, 2px) scale(0.94) rotate(-2deg);
 }
 
 .touch-boost-btn.is-boosting {
   background: var(--cyan);
-  transform: translate(2px, 2px) scale(0.96);
+  transform: translate(2px, 2px) scale(0.94) rotate(-3deg);
+  box-shadow:
+    2px 2px 0 0 var(--pink),
+    -2px -2px 0 0 var(--star);
+}
+
+.touch-boost-btn.is-boosting .touch-boost-icon {
+  transform: scale(1.12);
 }
 
 .touch-boost-btn.is-exhausted {
@@ -1667,19 +1696,53 @@ body {
 }
 
 .touch-roll-btn {
-  bottom: 72px;
+  bottom: calc(92px + env(safe-area-inset-bottom));
+  background: #dcd8f0;
+  transform: rotate(-3deg);
+}
+
+.touch-roll-btn:active {
+  transform: scale(0.93) rotate(2deg);
+}
+
+.touch-roll-fill {
+  position: absolute;
+  inset: 0;
   background: var(--cyan);
+  transform-origin: center bottom;
+  transform: scaleY(1);
+  transition: transform 0.08s linear, background-color 0.16s ease, opacity 0.16s ease;
+  pointer-events: none;
 }
 
 .touch-roll-btn.is-recharging {
-  opacity: 0.62;
-  background: #dcd8f0;
+  opacity: 0.82;
+}
+
+.touch-roll-btn.is-recharging .touch-roll-fill {
+  opacity: 0.72;
 }
 
 .touch-roll-btn.is-rolling {
   background: var(--pink);
   color: var(--paper);
-  transform: scale(1.08) rotate(-4deg);
+  transform: scale(1.08) rotate(-5deg);
+  box-shadow:
+    4px 4px 0 0 var(--star),
+    -3px -3px 0 0 var(--cyan);
+}
+
+.touch-roll-btn.is-rolling .touch-roll-fill {
+  background: var(--pink);
+  opacity: 1;
+}
+
+.touch-roll-btn.is-rolling.roll-right .touch-roll-icon {
+  animation: roll-spin-cw 0.56s cubic-bezier(0.32, 0.08, 0.28, 1);
+}
+
+.touch-roll-btn.is-rolling.roll-left .touch-roll-icon {
+  animation: roll-spin-ccw 0.56s cubic-bezier(0.32, 0.08, 0.28, 1);
 }
 
 /* ==========================================================================
@@ -2148,6 +2211,26 @@ input:focus-visible {
 
   .breeze-track {
     width: 72px;
+  }
+
+  .touch-roll-btn,
+  .touch-boost-btn {
+    right: max(14px, env(safe-area-inset-right));
+    width: 52px;
+    height: 52px;
+  }
+
+  .touch-btn-icon {
+    width: 24px;
+    height: 24px;
+  }
+
+  .touch-boost-btn {
+    bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .touch-roll-btn {
+    bottom: calc(84px + env(safe-area-inset-bottom));
   }
 
   .death-card,
