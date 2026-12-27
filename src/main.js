@@ -244,40 +244,6 @@ async function toggleFullscreen() {
   syncFullscreenUI();
 }
 
-const comicCalloutEls = Array.from(document.querySelectorAll('#comic-fx-layer .comic-pop-callout'));
-comicCalloutEls.forEach((el) => {
-  el.addEventListener('animationend', () => el.classList.remove('is-active'));
-});
-let comicCalloutCursor = 0;
-
-function triggerComicCallout(spec) {
-  if (!spec || !spec.text || comicCalloutEls.length === 0) return;
-  const el = comicCalloutEls[comicCalloutCursor];
-  comicCalloutCursor = (comicCalloutCursor + 1) % comicCalloutEls.length;
-
-  const badge = el.querySelector('.comic-pop-badge');
-  const sub = el.querySelector('.comic-pop-sub');
-  if (badge) badge.textContent = spec.text;
-  if (sub) sub.textContent = spec.sub || '';
-
-  // Anchor cleanly off-center so the paper plane in the viewport center stays unobstructed!
-  const sideBias = comicCalloutCursor % 2 === 0 ? -1 : 1;
-  const xPct = typeof spec.xPct === 'number' ? spec.xPct : 50 + sideBias * (17 + Math.random() * 10);
-  const yPct = typeof spec.yPct === 'number' ? spec.yPct : 26 + Math.random() * 14;
-  el.style.left = `${xPct.toFixed(1)}%`;
-  el.style.top = `${yPct.toFixed(1)}%`;
-
-  const tilt = sideBias * (4 + Math.random() * 6);
-  el.style.setProperty('--pop-rot-start', `${(tilt * 1.8).toFixed(1)}deg`);
-  el.style.setProperty('--pop-rot-mid', `${(-tilt * 0.6).toFixed(1)}deg`);
-  el.style.setProperty('--pop-rot-end', `${(tilt * 0.45).toFixed(1)}deg`);
-
-  el.classList.remove('is-active', 'tone-star', 'tone-cyan', 'tone-pink', 'tone-paper');
-  el.classList.add(`tone-${spec.tone || 'star'}`);
-  void el.offsetWidth;
-  el.classList.add('is-active');
-}
-
 function buildPlanePreviewSvg(plane) {
   const c = plane.colors;
   if (plane.shape === 'dart') {
@@ -941,10 +907,6 @@ const game = createGame(canvas, {
 
   onWaypointUpdate(wp) {
     updateWaypointIndicator(wp);
-  },
-
-  onComicCallout(spec) {
-    triggerComicCallout(spec);
   },
 
   onModeChange(mode) {

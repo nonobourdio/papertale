@@ -267,12 +267,8 @@ export function createGame(canvas, uiCallbacks = {}) {
   let treeBrushCooldown = 0;
   let rollSparkleTimer = 0;
   let lastBoostState = false;
-  let lastSkimState = false;
   let lastThermalState = false;
-  let lastBoostCalloutAt = -99;
-  let lastSkimCalloutAt = -99;
-  let lastThermalCalloutAt = -99;
-  let lastRustleCalloutAt = -99;
+  let lastThermalPuffAt = -99;
   let lastCloseCallAt = -99;
   let lastBirdCallAt = -99;
   const recentInteractionIds = new Map();
@@ -520,12 +516,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     }
   }
 
-  function emitComicCallout(text, sub = '', tone = 'star') {
-    if (uiCallbacks.onComicCallout) {
-      uiCallbacks.onComicCallout({ text, sub, tone });
-    }
-  }
-
   function handleRingCollect(isBarrelRollCatch = false, ringRef = null) {
     const stylish = Boolean(isBarrelRollCatch || plane.state.isBarrelRolling);
     const bonus = stylish ? 1 : 0;
@@ -559,12 +549,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     chromaticPulse = Math.min(1.0, chromaticPulse + (stylish ? 0.78 : 0.55));
     impactFlash = Math.min(1.0, impactFlash + (stylish ? 0.85 : 0.36));
 
-    if (stylish) {
-      emitComicCallout('BARREL CATCH!', `+${gained} COINS`, 'pink');
-    } else if (runStreak > 0 && runStreak % 3 === 0) {
-      emitComicCallout(`${runStreak}× STREAK!`, `+${gained} COINS`, 'star');
-    }
-
     evaluateTutorialSteps(false);
 
     if (uiCallbacks.onCoinCollect) {
@@ -596,7 +580,6 @@ export function createGame(canvas, uiCallbacks = {}) {
     cartoonFx.spawnStarburst(fg.x, fg.y, fg.z, '#ff4fa6', 10.5, 0.52);
     chromaticPulse = 1.0;
     impactFlash = 1.0;
-    emitComicCallout('FINISH!', activeLevel.name.toUpperCase(), 'star');
 
     const finishStats = {
       rings: runRings,
@@ -662,11 +645,9 @@ export function createGame(canvas, uiCallbacks = {}) {
       world.spawnWaterRipple(p.x, p.z, 17.0, 14.0, 0.85);
       cartoonFx.spawnStarburst(p.x, WATER_LEVEL + 1.2, p.z, '#62e3ff', 8.5, 0.52);
       cartoonFx.spawnPuffCluster(p.x, WATER_LEVEL + 1.0, p.z, 10, _splashPuffColor, 8.5, 1.45);
-      emitComicCallout('SPLASH!', '', 'cyan');
     } else {
       cartoonFx.spawnStarburst(p.x, p.y + 0.8, p.z, '#ff4fa6', 7.5, 0.48);
       cartoonFx.spawnPuffCluster(p.x, p.y + 0.6, p.z, 9, _bonkPuffColor, 7.2, 1.35);
-      emitComicCallout('BONK!', '', 'pink');
     }
     audio.playCrash(isWater);
     chromaticPulse = 1.0;
@@ -877,10 +858,6 @@ export function createGame(canvas, uiCallbacks = {}) {
         collectibles.spawnLeafFlutter(px, py, pz, t.color);
         cartoonFx.spawnPuffCluster(px, py, pz, 4, t.color, 4.2, 0.85);
         audio.playLeafRustle();
-        if (elapsedTime - lastRustleCalloutAt > 2.6) {
-          lastRustleCalloutAt = elapsedTime;
-          emitComicCallout('RUSTLE!', '', 'paper');
-        }
         break;
       }
     }
@@ -916,9 +893,6 @@ export function createGame(canvas, uiCallbacks = {}) {
         cartoonFx.spawnStarburst(px, py, pz, '#62e3ff', 7.8, 0.46);
         chromaticPulse = Math.min(1.0, chromaticPulse + 0.65);
         impactFlash = Math.min(1.0, impactFlash + 0.65);
-        const tag =
-          g.kind === 'bridge' ? 'UNDER BRIDGE!' : g.kind === 'monolith' ? 'WARP ARCH!' : 'TORII THREAD!';
-        emitComicCallout(tag, '+1 COIN · +BREEZE', 'cyan');
         emitProgress();
         emitHud(true);
         break;
@@ -968,7 +942,6 @@ export function createGame(canvas, uiCallbacks = {}) {
         audio.playSoftGust(1.24);
         cartoonFx.spawnPuffCluster(px, py, pz, 5, undefined, 4.5, 0.9);
         chromaticPulse = Math.min(1.0, chromaticPulse + 0.35);
-        emitComicCallout('CLOSE CALL!', '+BREEZE', 'pink');
       }
     }
 
@@ -987,7 +960,6 @@ export function createGame(canvas, uiCallbacks = {}) {
           plane.addBreeze(0.08);
           audio.playBirdChirp();
           collectibles.spawnBurst(px, py, pz, 12);
-          emitComicCallout('FLUTTER!', '+BREEZE', 'paper');
           break;
         }
       }
@@ -1100,7 +1072,6 @@ export function createGame(canvas, uiCallbacks = {}) {
           4.8,
           0.85
         );
-        emitComicCallout('SWOOSH!', 'BARREL ROLL', 'cyan');
         chromaticPulse = Math.max(chromaticPulse, 0.56);
         rollSparkleTimer = 0;
         if (uiCallbacks.onBarrelRollStart) uiCallbacks.onBarrelRollStart(startedBarrelRollDir);
@@ -1131,21 +1102,11 @@ export function createGame(canvas, uiCallbacks = {}) {
           4.4,
           0.95
         );
-        if (elapsedTime - lastBoostCalloutAt > 2.2) {
-          lastBoostCalloutAt = elapsedTime;
-          emitComicCallout('WHOOSH!', 'BOOST', 'cyan');
-        }
       }
       lastBoostState = plane.state.isBoosting;
 
-      if (plane.state.isSkimming && !lastSkimState && elapsedTime - lastSkimCalloutAt > 3.6) {
-        lastSkimCalloutAt = elapsedTime;
-        emitComicCallout(plane.state.isOverWater ? 'WATER SKIM!' : 'SKIM!', '+BREEZE', 'cyan');
-      }
-      lastSkimState = plane.state.isSkimming;
-
-      if (plane.state.inThermal && !lastThermalState && elapsedTime - lastThermalCalloutAt > 4.0) {
-        lastThermalCalloutAt = elapsedTime;
+      if (plane.state.inThermal && !lastThermalState && elapsedTime - lastThermalPuffAt > 2.5) {
+        lastThermalPuffAt = elapsedTime;
         cartoonFx.spawnPuffCluster(
           plane.state.position.x,
           plane.state.position.y - 1.2,
@@ -1155,7 +1116,6 @@ export function createGame(canvas, uiCallbacks = {}) {
           4.2,
           0.92
         );
-        emitComicCallout('UPDRAFT!', 'CLIMBING', 'star');
       }
       lastThermalState = plane.state.inThermal;
 
@@ -1408,7 +1368,6 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     rollSparkleTimer = 0;
     lastBoostState = false;
-    lastSkimState = false;
     lastThermalState = false;
     impactFlash = 0;
     recentInteractionIds.clear();
