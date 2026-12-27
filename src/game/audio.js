@@ -729,6 +729,20 @@ export function createAudioEngine() {
     playTone(880.0, 0.088, 0.48, 0.06, 'sine', true);
   }
 
+  function playThreadGateChime() {
+    if (!canPlaySfx()) return;
+    playTone(587.33, 0.072, 0.36, 0.0, 'triangle', true);
+    playTone(739.99, 0.078, 0.42, 0.05, 'sine', true);
+    playTone(1174.66, 0.085, 0.62, 0.11, 'sine', true);
+  }
+
+  function playBirdChirp() {
+    if (!canPlaySfx()) return;
+    const base = 1174.66 + (Math.random() > 0.5 ? 143.85 : 0);
+    playTone(base, 0.036, 0.12, 0.0, 'sine', false);
+    playTone(base * 1.25, 0.032, 0.15, 0.07, 'sine', false);
+  }
+
   function update(dt, planeState, mode, thermalStrength, musicMeta = null) {
     // Strictly skip ALL automation updates while suspended, muted, or tab-hidden!
     if (!ctx || !initialized || disposed || muted || isBackgroundHidden || ctx.state !== 'running') {
@@ -885,6 +899,8 @@ export function createAudioEngine() {
     playLeafRustle,
     playLevelVictoryFanfare,
     playTutorialStepCheck,
+    playThreadGateChime,
+    playBirdChirp,
     setMuted,
     isMuted,
     // Multi-track adaptive music API

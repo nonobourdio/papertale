@@ -39,6 +39,8 @@ import {
 import { createSharedCelUniforms, syncSharedCelUniforms } from './shaders/celMaterial.js';
 import { createPostProcessor } from './postprocess.js';
 import { createSkySystem, sampleCloudAltitude } from './sky.js';
+import { createSkyLifeSystem } from './skyLife.js';
+import { createCartoonFxSystem } from './cartoonFx.js';
 import { createVolumetricCloudSystem } from './volumetricClouds.js';
 import { createWorld } from './world.js';
 import { createPaperPlane } from './plane.js';
@@ -75,6 +77,8 @@ const _wingLeft = new THREE.Vector3();
 const _wingRight = new THREE.Vector3();
 const _wpTarget = new THREE.Vector3();
 const _wpCamSpace = new THREE.Vector3();
+const _splashPuffColor = new THREE.Color('#eefcff');
+const _bonkPuffColor = new THREE.Color('#fffdf6');
 const _biomeWeights = { cobalt: 1, sakura: 0, mint: 0, starlight: 0, dominant: 'cobalt' };
 const _cloudState = { cloudFactor: 0, inCloudBand: 0 };
 const _musicMeta = {
@@ -191,12 +195,15 @@ export function createGame(canvas, uiCallbacks = {}) {
   }
   applyQuality();
 
-  // 4. World, Sky, Paper Plane, Collectibles, Level Course Visuals, Audio & Controls
+  // 4. World, Sky, Sky Life, Cartoon VFX, Paper Plane, Collectibles, Level Course Visuals, Audio & Controls
   const sky = createSkySystem(scene, atmosphere, sharedUniforms);
   const world = createWorld(scene, atmosphere, sharedUniforms);
+  const skyLife = createSkyLifeSystem(scene, sharedUniforms);
+  const cartoonFx = createCartoonFxSystem(scene, sharedUniforms);
   const plane = createPaperPlane(scene, sharedUniforms, PLANES[progress.equippedPlane]);
   plane.setFlightStats(flightStats);
   const collectibles = createCollectiblesSystem(scene, sharedUniforms);
+  collectibles.setBiomeMotes(activeBiomeId);
   const levelVisuals = createLevelCourseVisuals(scene, sharedUniforms);
   const audio = createAudioEngine();
   if (prefs.muted) {
@@ -260,7 +267,17 @@ export function createGame(canvas, uiCallbacks = {}) {
   let treeBrushCooldown = 0;
   let rollSparkleTimer = 0;
   let lastBoostState = false;
+  let lastSkimState = false;
+  let lastThermalState = false;
+  let lastBoostCalloutAt = -99;
+  let lastSkimCalloutAt = -99;
+  let lastThermalCalloutAt = -99;
+  let lastRustleCalloutAt = -99;
+  let lastCloseCallAt = -99;
+  let lastBirdCallAt = -99;
+  const recentInteractionIds = new Map();
   let chromaticPulse = 0;
+  let impactFlash = 0;
   let speedLinesSmooth = 0;
   let rafId = null;
   let lastTimestamp = 0;
@@ -503,6 +520,12 @@ export function createGame(canvas, uiCallbacks = {}) {
     }
   }
 
+  function emitComicCallout(text, sub = '', tone = 'star') {
+    if (uiCallbacks.onComicCallout) {
+      uiCallbacks.onComicCallout({ text, sub, tone });
+    }
+  }
+
   function handleRingCollect(isBarrelRollCatch = false, ringRef = null) {
     const stylish = Boolean(isBarrelRollCatch || plane.state.isBarrelRolling);
     const bonus = stylish ? 1 : 0;
@@ -526,9 +549,21 @@ export function createGame(canvas, uiCallbacks = {}) {
     // Debounce localStorage write during flight to avoid synchronous IPC stalls on pickup frame
     scheduleProgressSave();
 
+    const rx = ringRef ? ringRef.x : plane.state.position.x;
+    const ry = ringRef ? ringRef.y : plane.state.position.y;
+    const rz = ringRef ? ringRef.z : plane.state.position.z;
+    cartoonFx.spawnStarburst(rx, ry, rz, stylish ? '#ff4fa6' : '#ffd23a', stylish ? 8.2 : 6.0, 0.44);
+
     plane.triggerRingSurge();
     audio.playRingChime(runStreak, stylish);
     chromaticPulse = Math.min(1.0, chromaticPulse + (stylish ? 0.78 : 0.55));
+    impactFlash = Math.min(1.0, impactFlash + (stylish ? 0.85 : 0.36));
+
+    if (stylish) {
+      emitComicCallout('BARREL CATCH!', `+${gained} COINS`, 'pink');
+    } else if (runStreak > 0 && runStreak % 3 === 0) {
+      emitComicCallout(`${runStreak}× STREAK!`, `+${gained} COINS`, 'star');
+    }
 
     evaluateTutorialSteps(false);
 
@@ -557,7 +592,11 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     const fg = activeCourse.finishGate;
     collectibles.spawnVictoryBurst(fg.x, fg.y, fg.z);
+    cartoonFx.spawnStarburst(fg.x, fg.y, fg.z, '#ffd23a', 13.5, 0.65);
+    cartoonFx.spawnStarburst(fg.x, fg.y, fg.z, '#ff4fa6', 10.5, 0.52);
     chromaticPulse = 1.0;
+    impactFlash = 1.0;
+    emitComicCallout('FINISH!', activeLevel.name.toUpperCase(), 'star');
 
     const finishStats = {
       rings: runRings,
@@ -616,9 +655,22 @@ export function createGame(canvas, uiCallbacks = {}) {
     controls.setEnabled(false);
 
     const p = plane.state.position;
-    collectibles.spawnCrashBurst(p.x, p.y, p.z, runCrashSurface === 'water');
-    audio.playCrash(runCrashSurface === 'water');
+    const isWater = runCrashSurface === 'water';
+    collectibles.spawnCrashBurst(p.x, p.y, p.z, isWater);
+    if (isWater) {
+      world.spawnWaterRipple(p.x, p.z, 26.0, 20.0, 1.0);
+      world.spawnWaterRipple(p.x, p.z, 17.0, 14.0, 0.85);
+      cartoonFx.spawnStarburst(p.x, WATER_LEVEL + 1.2, p.z, '#62e3ff', 8.5, 0.52);
+      cartoonFx.spawnPuffCluster(p.x, WATER_LEVEL + 1.0, p.z, 10, _splashPuffColor, 8.5, 1.45);
+      emitComicCallout('SPLASH!', '', 'cyan');
+    } else {
+      cartoonFx.spawnStarburst(p.x, p.y + 0.8, p.z, '#ff4fa6', 7.5, 0.48);
+      cartoonFx.spawnPuffCluster(p.x, p.y + 0.6, p.z, 9, _bonkPuffColor, 7.2, 1.35);
+      emitComicCallout('BONK!', '', 'pink');
+    }
+    audio.playCrash(isWater);
     chromaticPulse = 1.0;
+    impactFlash = 0.85;
 
     progress.totalRuns += 1;
     if (isLevelMode() && activeLevel) {
@@ -823,9 +875,127 @@ export function createGame(canvas, uiCallbacks = {}) {
       if (dx * dx + dy * dy + dz * dz < r * r) {
         treeBrushCooldown = 0.38;
         collectibles.spawnLeafFlutter(px, py, pz, t.color);
+        cartoonFx.spawnPuffCluster(px, py, pz, 4, t.color, 4.2, 0.85);
         audio.playLeafRustle();
+        if (elapsedTime - lastRustleCalloutAt > 2.6) {
+          lastRustleCalloutAt = elapsedTime;
+          emitComicCallout('RUSTLE!', '', 'paper');
+        }
         break;
       }
+    }
+  }
+
+  function checkWorldInteractions() {
+    if (mode !== 'playing' || plane.state.crashed) return;
+    const px = plane.state.position.x;
+    const py = plane.state.position.y;
+    const pz = plane.state.position.z;
+
+    // 1. Thread-the-Needle under Arched River Bridges, through Torii Gates & Starlight Rune Arches!
+    const gates = world.activeThreadGates;
+    for (let i = 0; i < gates.length; i++) {
+      const g = gates[i];
+      const dx = px - g.x;
+      if (dx > g.radius || dx < -g.radius) continue;
+      const dz = pz - g.z;
+      if (dz > g.radius || dz < -g.radius) continue;
+      if (py > g.maxY) continue;
+      const dy = py - g.y;
+      if (dx * dx + dy * dy + dz * dz < g.radius * g.radius) {
+        const prev = recentInteractionIds.get(g.id) || -99;
+        if (elapsedTime - prev < 6.0) continue;
+        recentInteractionIds.set(g.id, elapsedTime);
+
+        runCoins += 1;
+        progress.coins += 1;
+        scheduleProgressSave();
+        plane.addBreeze(0.22);
+        audio.playThreadGateChime();
+        collectibles.spawnBurst(px, py, pz, 20);
+        cartoonFx.spawnStarburst(px, py, pz, '#62e3ff', 7.8, 0.46);
+        chromaticPulse = Math.min(1.0, chromaticPulse + 0.65);
+        impactFlash = Math.min(1.0, impactFlash + 0.65);
+        const tag =
+          g.kind === 'bridge' ? 'UNDER BRIDGE!' : g.kind === 'monolith' ? 'WARP ARCH!' : 'TORII THREAD!';
+        emitComicCallout(tag, '+1 COIN · +BREEZE', 'cyan');
+        emitProgress();
+        emitHud(true);
+        break;
+      }
+    }
+
+    // 2. Landmark & Hot Air Balloon Close-Call Style Buzz!
+    if (elapsedTime - lastCloseCallAt > 2.8) {
+      let buzzed = false;
+      const targets = world.activeCloseCallTargets;
+      for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
+        const dx = px - t.x;
+        if (dx > t.radius || dx < -t.radius) continue;
+        const dz = pz - t.z;
+        if (dz > t.radius || dz < -t.radius) continue;
+        const dy = py - t.y;
+        if (dx * dx + dy * dy + dz * dz < t.radius * t.radius) {
+          const prev = recentInteractionIds.get(t.id) || -99;
+          if (elapsedTime - prev < 8.0) continue;
+          recentInteractionIds.set(t.id, elapsedTime);
+          buzzed = true;
+          break;
+        }
+      }
+      if (!buzzed) {
+        const balloons = skyLife.balloons;
+        for (let i = 0; i < balloons.length; i++) {
+          const b = balloons[i];
+          const dx = px - b.x;
+          if (dx > 13.0 || dx < -13.0) continue;
+          const dz = pz - b.z;
+          if (dz > 13.0 || dz < -13.0) continue;
+          const dy = py - (b.worldY + 5.5 * b.scale);
+          if (dx * dx + dy * dy + dz * dz < 145.0) {
+            const prev = recentInteractionIds.get(b.id) || -99;
+            if (elapsedTime - prev < 8.0) continue;
+            recentInteractionIds.set(b.id, elapsedTime);
+            buzzed = true;
+            break;
+          }
+        }
+      }
+      if (buzzed) {
+        lastCloseCallAt = elapsedTime;
+        plane.addBreeze(0.1);
+        audio.playSoftGust(1.24);
+        cartoonFx.spawnPuffCluster(px, py, pz, 5, undefined, 4.5, 0.9);
+        chromaticPulse = Math.min(1.0, chromaticPulse + 0.35);
+        emitComicCallout('CLOSE CALL!', '+BREEZE', 'pink');
+      }
+    }
+
+    // 3. Origami Paper Bird Flock Glide-By!
+    if (elapsedTime - lastBirdCallAt > 4.2) {
+      const flocks = skyLife.flocks;
+      for (let i = 0; i < flocks.length; i++) {
+        const fl = flocks[i];
+        const dx = px - fl.worldX;
+        if (dx > 16.0 || dx < -16.0) continue;
+        const dz = pz - fl.worldZ;
+        if (dz > 16.0 || dz < -16.0) continue;
+        const dy = py - fl.worldY;
+        if (dx * dx + dy * dy + dz * dz < 225.0) {
+          lastBirdCallAt = elapsedTime;
+          plane.addBreeze(0.08);
+          audio.playBirdChirp();
+          collectibles.spawnBurst(px, py, pz, 12);
+          emitComicCallout('FLUTTER!', '+BREEZE', 'paper');
+          break;
+        }
+      }
+    }
+
+    // Keep recentInteractionIds bounded
+    if (recentInteractionIds.size > 48) {
+      recentInteractionIds.clear();
     }
   }
 
@@ -834,6 +1004,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     postProcess.render(scene, camera, {
       chromatic: 0.14,
       speedLines: 0.0,
+      impactFlash: 0.0,
       outlineStrength: 0.92,
       halftoneOverlay: prefs.halftone ? 0.85 : 0.0,
       cloudImmersion: cf.immersion,
@@ -870,6 +1041,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     elapsedTime += dt;
     hudThrottle += dt;
     chromaticPulse = Math.max(0, chromaticPulse - dt * 1.8);
+    impactFlash = Math.max(0, impactFlash - dt * 2.6);
 
     const input = controls.update(dt);
 
@@ -911,6 +1083,24 @@ export function createGame(canvas, uiCallbacks = {}) {
           plane.state.yaw,
           startedBarrelRollDir
         );
+        cartoonFx.spawnStarburst(
+          plane.state.position.x,
+          plane.state.position.y,
+          plane.state.position.z,
+          '#62e3ff',
+          5.6,
+          0.36
+        );
+        cartoonFx.spawnPuffCluster(
+          plane.state.position.x,
+          plane.state.position.y,
+          plane.state.position.z,
+          5,
+          undefined,
+          4.8,
+          0.85
+        );
+        emitComicCallout('SWOOSH!', 'BARREL ROLL', 'cyan');
         chromaticPulse = Math.max(chromaticPulse, 0.56);
         rollSparkleTimer = 0;
         if (uiCallbacks.onBarrelRollStart) uiCallbacks.onBarrelRollStart(startedBarrelRollDir);
@@ -932,8 +1122,42 @@ export function createGame(canvas, uiCallbacks = {}) {
         levelUsedBoost = true;
         audio.playSoftGust(1.14);
         chromaticPulse = Math.max(chromaticPulse, 0.42);
+        cartoonFx.spawnPuffCluster(
+          plane.state.position.x,
+          plane.state.position.y,
+          plane.state.position.z,
+          6,
+          undefined,
+          4.4,
+          0.95
+        );
+        if (elapsedTime - lastBoostCalloutAt > 2.2) {
+          lastBoostCalloutAt = elapsedTime;
+          emitComicCallout('WHOOSH!', 'BOOST', 'cyan');
+        }
       }
       lastBoostState = plane.state.isBoosting;
+
+      if (plane.state.isSkimming && !lastSkimState && elapsedTime - lastSkimCalloutAt > 3.6) {
+        lastSkimCalloutAt = elapsedTime;
+        emitComicCallout(plane.state.isOverWater ? 'WATER SKIM!' : 'SKIM!', '+BREEZE', 'cyan');
+      }
+      lastSkimState = plane.state.isSkimming;
+
+      if (plane.state.inThermal && !lastThermalState && elapsedTime - lastThermalCalloutAt > 4.0) {
+        lastThermalCalloutAt = elapsedTime;
+        cartoonFx.spawnPuffCluster(
+          plane.state.position.x,
+          plane.state.position.y - 1.2,
+          plane.state.position.z,
+          5,
+          undefined,
+          4.2,
+          0.92
+        );
+        emitComicCallout('UPDRAFT!', 'CLIMBING', 'star');
+      }
+      lastThermalState = plane.state.inThermal;
 
       runMeters = Math.floor(plane.state.distanceFlown);
 
@@ -1023,27 +1247,32 @@ export function createGame(canvas, uiCallbacks = {}) {
     }
 
     checkTreetopBrush(dt);
+    checkWorldInteractions();
 
     // 3. Atmosphere synced cleanly to active biome
     sampleBiomeWeights(plane.state.position.x, plane.state.position.z, _biomeWeights);
+    const liveBiomeId = _biomeWeights.dominant || activeBiomeId;
+    collectibles.setBiomeMotes(liveBiomeId);
     const atmoAlpha = 1 - Math.exp(-3.2 * dt);
     updateAtmosphereFromWeights(atmosphere, _biomeWeights, atmoAlpha, null);
 
-    // 4. Update Camera, Shared Horizon Fog, Sky, Volumetric Clouds, World, Waypoint Projection & Multi-Track Audio
+    // 4. Update Camera, Shared Horizon Fog, Sky, Sky Life, Volumetric Clouds, World, Cartoon VFX & Audio
     updateCamera(dt);
     camera.updateMatrixWorld();
     syncSharedCelUniforms(sharedUniforms, atmosphere, elapsedTime, camera.position.y);
     scene.background.copy(sharedUniforms.uHorizonFogColor.value);
     sky.update(dt, plane.state.position, atmosphere, camera.position);
     const cloudField = volumetricClouds.update(dt, plane.state.position, atmosphere, camera.position);
-    world.update(elapsedTime, plane.state.position, atmosphere);
+    world.update(dt, elapsedTime, plane.state.position, atmosphere, plane.state);
+    skyLife.update(dt, elapsedTime, plane.state.position, liveBiomeId);
+    cartoonFx.update(dt, elapsedTime, plane.state, camera, mode, atmosphere);
     updateWaypointHud(nextCourseRing);
 
     sampleCloudAltitude(plane.state.position.y, _cloudState);
     _musicMeta.cloudFactor = _cloudState.cloudFactor;
     _musicMeta.inCloudBand = _cloudState.inCloudBand;
     _musicMeta.ringStreak = runStreak;
-    _musicMeta.biomeId = _biomeWeights.dominant || activeBiomeId;
+    _musicMeta.biomeId = liveBiomeId;
     _musicMeta.isLevelMode = isLevelMode();
     _musicMeta.levelProgressRatio = levelProgressRatio;
     _musicMeta.thermalTelemetry = collectibles.getThermalTelemetry();
@@ -1075,6 +1304,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     postProcess.render(scene, camera, {
       chromatic: chromaticAmt,
       speedLines: speedLinesSmooth,
+      impactFlash,
       outlineStrength: 0.92,
       halftoneOverlay: prefs.halftone ? 0.85 : 0.0,
       cloudImmersion: cloudField.immersion,
@@ -1095,6 +1325,7 @@ export function createGame(canvas, uiCallbacks = {}) {
     activeCourse = null;
     levelVisuals.clear();
     collectibles.clearCourseData();
+    collectibles.setBiomeMotes(b.id);
     plane.setLevelModifiers(null);
 
     plane.resetForBiome(b.anchorX, b.anchorZ, isRunStart);
@@ -1104,6 +1335,8 @@ export function createGame(canvas, uiCallbacks = {}) {
     scene.background.copy(sharedUniforms.uHorizonFogColor.value);
 
     world.forceRebuild(plane.state.position);
+    world.update(0, elapsedTime, plane.state.position, atmosphere, plane.state);
+    skyLife.update(0, elapsedTime, plane.state.position, b.id);
     collectibles.resetCollected();
     if (isRunStart) {
       collectibles.setRunStarterRings(
@@ -1132,6 +1365,9 @@ export function createGame(canvas, uiCallbacks = {}) {
     scene.background.copy(sharedUniforms.uHorizonFogColor.value);
 
     world.forceRebuild(plane.state.position);
+    world.update(0, elapsedTime, plane.state.position, atmosphere, plane.state);
+    skyLife.update(0, elapsedTime, plane.state.position, b.id);
+    collectibles.setBiomeMotes(b.id);
     collectibles.setCourseData(activeCourse.rings, activeCourse.thermals);
     levelVisuals.setCourse(activeCourse);
 
@@ -1172,6 +1408,10 @@ export function createGame(canvas, uiCallbacks = {}) {
 
     rollSparkleTimer = 0;
     lastBoostState = false;
+    lastSkimState = false;
+    lastThermalState = false;
+    impactFlash = 0;
+    recentInteractionIds.clear();
   }
 
   function startLevel(levelId = progress.selectedLevelId, { muted } = {}) {
@@ -1552,6 +1792,7 @@ export function createGame(canvas, uiCallbacks = {}) {
   scene.background.copy(sharedUniforms.uHorizonFogColor.value);
   sky.update(0, plane.state.position, atmosphere, camera.position);
   volumetricClouds.update(0, plane.state.position, atmosphere, camera.position);
+  cartoonFx.update(0, elapsedTime, plane.state, camera, mode, atmosphere);
   rafId = requestAnimationFrame(frame);
 
   function dispose() {
@@ -1566,6 +1807,8 @@ export function createGame(canvas, uiCallbacks = {}) {
     audio.dispose();
     levelVisuals.dispose();
     collectibles.dispose();
+    cartoonFx.dispose();
+    skyLife.dispose();
     plane.dispose();
     world.dispose();
     sky.dispose();

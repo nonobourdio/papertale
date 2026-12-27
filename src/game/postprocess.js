@@ -25,6 +25,7 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
   uniform float uOutlineMaxRawDepth;
   uniform float uChromaticAmount;
   uniform float uSpeedLines;
+  uniform float uImpactFlash;
   uniform float uGrainAmount;
   uniform float uHalftoneOverlay;
   uniform float uCloudImmersion;
@@ -75,7 +76,7 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
     float b = texture2D(tColor, vUv - chromaDir).b;
     vec3 col = vec3(r, g, b);
 
-    // 2. Fast 3-Tap Depth Silhouette Ink Outlines (raw-depth early-out skips sky & far vista!)
+    // 2. Fast 3-Tap Depth Silhouette + Foreground Architectural Crease Ink Outlines
     if (uOutlineStrength > 0.01) {
       float rawC = texture2D(tDepth, snapUv).x;
       if (rawC < uOutlineMaxRawDepth) {
@@ -87,6 +88,7 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
         float diffR = dR - dC;
         float diffU = dU - dC;
 
+        float inkMask = 0.0;
         if (abs(diffR) + abs(diffU) > depthScale * 0.35) {
           // Binary edge ownership: reuse centerSample.a as aC (saves 1 full-res fetch per edge pixel)
           float aC = centerSample.a;
@@ -100,7 +102,20 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
 
           float distFade = 1.0 - smoothstep(52.0, 152.0, dC);
           distFade = distFade * distFade;
-          float inkMask = clamp(depthLine * distFade * uOutlineStrength, 0.0, 0.86);
+          inkMask = clamp(depthLine * distFade * uOutlineStrength, 0.0, 0.88);
+        }
+
+        // Subtle foreground interior crease ink on nearby 3D props/bridges/cottages (< 58m, opaque-owned)
+        if (dC < 58.0 && centerSample.a > 0.5 && inkMask < 0.6) {
+          vec4 sampR = texture2D(tColor, snapUv + vec2(texel.x, 0.0));
+          vec4 sampU = texture2D(tColor, snapUv + vec2(0.0, texel.y));
+          float colorEdge = length(centerSample.rgb - sampR.rgb) * step(0.5, sampR.a)
+                          + length(centerSample.rgb - sampU.rgb) * step(0.5, sampU.a);
+          float crease = smoothstep(0.36, 0.68, colorEdge) * (1.0 - smoothstep(24.0, 58.0, dC));
+          inkMask = max(inkMask, crease * 0.44 * uOutlineStrength);
+        }
+
+        if (inkMask > 0.005) {
           col = mix(col, uOutlineColorSrgb, inkMask);
         }
       }
@@ -134,6 +149,15 @@ const POST_FRAGMENT_SHADER = /* glsl */ `
 
       vec3 streakColor = seed > 0.86 ? uRimCyanSrgb : (seed > 0.78 ? uRimPinkSrgb : vec3(1.0, 0.99, 0.96));
       col = mix(col, streakColor, clamp(streak * 0.82, 0.0, 0.85));
+    }
+
+    // 4b. Brief Comic Action Impact Pop Frame (stylish ring catches, threads, finish gate!)
+    if (uImpactFlash > 0.01) {
+      float angle = atan(centered.y, centered.x);
+      float spikes = smoothstep(0.35, 0.85, sin(angle * 22.0 + floor(uTime * 20.0) * 1.7));
+      float borderMask = smoothstep(0.36, 0.76, radialDist) * (0.45 + spikes * 0.55);
+      vec3 popTint = mix(uRimCyanSrgb, vec3(1.0, 0.96, 0.76), 0.55);
+      col = mix(col, popTint, clamp(borderMask * uImpactFlash * 0.42, 0.0, 0.48));
     }
 
     // 5. Soft Volumetric Cloud-Immersion Mist when flying directly inside a towering cloud
@@ -226,6 +250,7 @@ export function createPostProcessor(renderer, camera, sharedUniforms, volumetric
     uOutlineMaxRawDepth: { value: 0.997 },
     uChromaticAmount: { value: 0.14 },
     uSpeedLines: { value: 0.0 },
+    uImpactFlash: { value: 0.0 },
     uGrainAmount: { value: 0.042 },
     uHalftoneOverlay: { value: 0.85 },
     uCloudImmersion: { value: 0.0 },
@@ -271,6 +296,7 @@ export function createPostProcessor(renderer, camera, sharedUniforms, volumetric
 
     postUniforms.uChromaticAmount.value = effects.chromatic ?? 0.14;
     postUniforms.uSpeedLines.value = effects.speedLines ?? 0.0;
+    postUniforms.uImpactFlash.value = effects.impactFlash ?? 0.0;
     postUniforms.uOutlineStrength.value = effects.outlineStrength ?? 0.92;
     postUniforms.uHalftoneOverlay.value = effects.halftoneOverlay ?? 0.85;
     postUniforms.uCloudImmersion.value = effects.cloudImmersion ?? 0.0;

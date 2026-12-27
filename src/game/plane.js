@@ -73,6 +73,28 @@ function getPlaneShapeSpec(shape) {
       wingletTipY: 0.34,
       wingletTipZ: 1.42,
       twinTail: false,
+      craneCrest: false,
+      canards: false,
+    };
+  }
+  if (shape === 'crane') {
+    return {
+      noseZ: -1.85,
+      wingSpan: 1.84,
+      wingTipY: 0.44,
+      wingTipZ: 1.08,
+      innerX: 0.17,
+      innerZ: 1.2,
+      keelY: -0.44,
+      keelZ: 0.92,
+      wingletBaseX: 1.24,
+      wingletBaseZ: 0.28,
+      wingletTipX: 2.02,
+      wingletTipY: 0.14,
+      wingletTipZ: 1.36,
+      twinTail: false,
+      craneCrest: true,
+      canards: false,
     };
   }
   if (shape === 'glider') {
@@ -91,6 +113,28 @@ function getPlaneShapeSpec(shape) {
       wingletTipY: 0.62,
       wingletTipZ: 1.12,
       twinTail: false,
+      craneCrest: false,
+      canards: false,
+    };
+  }
+  if (shape === 'comet') {
+    return {
+      noseZ: -2.26,
+      wingSpan: 1.46,
+      wingTipY: 0.16,
+      wingTipZ: 1.5,
+      innerX: 0.16,
+      innerZ: 1.34,
+      keelY: -0.46,
+      keelZ: 1.05,
+      wingletBaseX: 1.02,
+      wingletBaseZ: 0.48,
+      wingletTipX: 1.54,
+      wingletTipY: 0.48,
+      wingletTipZ: 1.44,
+      twinTail: true,
+      craneCrest: false,
+      canards: true,
     };
   }
   if (shape === 'nova') {
@@ -109,6 +153,8 @@ function getPlaneShapeSpec(shape) {
       wingletTipY: 0.48,
       wingletTipZ: 1.34,
       twinTail: true,
+      craneCrest: false,
+      canards: false,
     };
   }
   // Classic balanced origami fold
@@ -127,6 +173,8 @@ function getPlaneShapeSpec(shape) {
     wingletTipY: 0.39,
     wingletTipZ: 1.32,
     twinTail: false,
+    craneCrest: false,
+    canards: false,
   };
 }
 
@@ -141,7 +189,7 @@ function buildOrigamiPlaneMesh(sharedUniforms, paperTex, planeDef) {
   const geometries = [];
   const materials = [];
 
-  // Main folded wings + upturned winglets (+ optional twin dorsal tail fins for Nova)
+  // Main folded wings + upturned winglets (+ optional twin dorsal tail fins, crane crest, or forward canards)
   const wingVerts = [
     // Left main wing
     0.0, 0.0, s.noseZ,
@@ -153,12 +201,12 @@ function buildOrigamiPlaneMesh(sharedUniforms, paperTex, planeDef) {
     s.innerX, 0.06, s.innerZ,
     s.wingSpan, s.wingTipY, s.wingTipZ,
 
-    // Left upturned winglet fold
+    // Left upturned/gull winglet fold
     -s.wingletBaseX, s.wingTipY * 0.68, s.wingletBaseZ,
     -s.wingletTipX, s.wingletTipY, s.wingletTipZ,
     -s.wingSpan, s.wingTipY, s.wingTipZ,
 
-    // Right upturned winglet fold
+    // Right upturned/gull winglet fold
     s.wingletBaseX, s.wingTipY * 0.68, s.wingletBaseZ,
     s.wingSpan, s.wingTipY, s.wingTipZ,
     s.wingletTipX, s.wingletTipY, s.wingletTipZ,
@@ -185,6 +233,47 @@ function buildOrigamiPlaneMesh(sharedUniforms, paperTex, planeDef) {
     wingUVList.push(
       0.3, 0.4, 0.2, 1.0, 0.35, 1.0,
       0.7, 0.4, 0.65, 1.0, 0.8, 1.0
+    );
+  }
+
+  if (s.craneCrest) {
+    wingVerts.push(
+      // Folded origami crane neck & head crest
+      0.0, 0.02, s.noseZ + 0.35,
+      -0.08, 0.06, s.noseZ + 0.88,
+      0.0, 0.52, s.noseZ - 0.42,
+      0.0, 0.02, s.noseZ + 0.35,
+      0.0, 0.52, s.noseZ - 0.42,
+      0.08, 0.06, s.noseZ + 0.88,
+      // Raised origami crane tail spire
+      0.0, 0.05, 0.62,
+      -0.12, 0.06, 1.18,
+      0.0, 0.68, 1.72,
+      0.0, 0.05, 0.62,
+      0.0, 0.68, 1.72,
+      0.12, 0.06, 1.18
+    );
+    wingUVList.push(
+      0.5, 0.2, 0.45, 0.4, 0.5, 0.0,
+      0.5, 0.2, 0.5, 0.0, 0.55, 0.4,
+      0.5, 0.6, 0.45, 0.85, 0.5, 1.0,
+      0.5, 0.6, 0.5, 1.0, 0.55, 0.85
+    );
+  }
+
+  if (s.canards) {
+    wingVerts.push(
+      // Forward supersonic left & right canards
+      -0.12, 0.04, -1.68,
+      -0.84, 0.14, -0.78,
+      -0.22, 0.05, -0.82,
+      0.12, 0.04, -1.68,
+      0.22, 0.05, -0.82,
+      0.84, 0.14, -0.78
+    );
+    wingUVList.push(
+      0.45, 0.15, 0.15, 0.45, 0.4, 0.45,
+      0.55, 0.15, 0.6, 0.45, 0.85, 0.45
     );
   }
 
@@ -354,6 +443,24 @@ function buildOrigamiPlaneMesh(sharedUniforms, paperTex, planeDef) {
       -0.78, 0.65, 1.38,  -0.52, 0.13, 1.34,
       0.46, 0.11, 0.42,    0.78, 0.65, 1.38,
       0.78, 0.65, 1.38,    0.52, 0.13, 1.34
+    );
+  }
+  if (s.craneCrest) {
+    inkVerts.push(
+      0.0, 0.03, s.noseZ + 0.35,   0.0, 0.53, s.noseZ - 0.42,
+      0.0, 0.53, s.noseZ - 0.42,  -0.08, 0.07, s.noseZ + 0.88,
+      0.0, 0.53, s.noseZ - 0.42,   0.08, 0.07, s.noseZ + 0.88,
+      0.0, 0.06, 0.62,             0.0, 0.69, 1.72,
+      0.0, 0.69, 1.72,            -0.12, 0.07, 1.18,
+      0.0, 0.69, 1.72,             0.12, 0.07, 1.18
+    );
+  }
+  if (s.canards) {
+    inkVerts.push(
+      -0.12, 0.05, -1.68,  -0.84, 0.15, -0.78,
+      -0.84, 0.15, -0.78,  -0.22, 0.06, -0.82,
+      0.12, 0.05, -1.68,    0.84, 0.15, -0.78,
+      0.84, 0.15, -0.78,    0.22, 0.06, -0.82
     );
   }
   const inkLinesGeo = new THREE.BufferGeometry();
@@ -654,6 +761,87 @@ const _rightTipLocal = new THREE.Vector3(1.48, 0.26, 1.4);
 const _leftTipWorld = new THREE.Vector3();
 const _rightTipWorld = new THREE.Vector3();
 
+const SLIPSTREAM_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SLIPSTREAM_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uIntensity;
+  uniform vec3 uColorA;
+  uniform vec3 uColorB;
+  varying vec2 vUv;
+
+  void main() {
+    if (uIntensity < 0.01) discard;
+    // vUv.y = 1 at open tail, 0 at nose tip
+    float edgeFade = smoothstep(0.05, 0.25, vUv.y) * smoothstep(1.0, 0.42, vUv.y);
+    float ring1 = smoothstep(0.55, 0.88, sin(vUv.y * 18.0 - uTime * 22.0 + sin(vUv.x * 12.5663) * 0.6));
+    float streak = smoothstep(0.45, 0.85, sin(vUv.x * 37.699 + uTime * 3.5)) * smoothstep(0.15, 0.72, vUv.y);
+    float pattern = clamp(ring1 * 0.75 + streak * 0.65, 0.0, 1.0);
+    vec3 col = mix(uColorA, uColorB, smoothstep(0.2, 0.8, sin(vUv.x * 12.5663 - uTime * 4.0)));
+    col = mix(col, vec3(1.0, 0.99, 0.96), ring1 * 0.65);
+    float alpha = pattern * edgeFade * uIntensity * 0.62;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, alpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+function createBoostSlipstreamCone(parentContainer, sharedUniforms) {
+  const geo = new THREE.CylinderGeometry(2.05, 0.35, 3.6, 20, 1, true);
+  geo.rotateX(Math.PI * 0.5);
+  geo.translate(0, 0.05, 0.15);
+
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: SLIPSTREAM_VERT,
+    fragmentShader: SLIPSTREAM_FRAG,
+    uniforms: {
+      uTime: sharedUniforms.uTime,
+      uIntensity: { value: 0.0 },
+      uColorA: { value: new THREE.Color('#62e3ff') },
+      uColorB: { value: new THREE.Color('#ff4fa6') },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  mesh.renderOrder = 6;
+  mesh.layers.set(1);
+  parentContainer.add(mesh);
+
+  return {
+    setColors(leftHex, rightHex) {
+      mat.uniforms.uColorA.value.set(leftHex);
+      mat.uniforms.uColorB.value.set(rightHex);
+    },
+    setIntensity(val) {
+      const clamped = Math.max(0, Math.min(1, val));
+      mat.uniforms.uIntensity.value = clamped;
+      mesh.visible = clamped > 0.015;
+      const s = 0.88 + clamped * 0.24;
+      mesh.scale.set(s, s, 0.95 + clamped * 0.32);
+    },
+    dispose() {
+      parentContainer.remove(mesh);
+      geo.dispose();
+      mat.dispose();
+    },
+  };
+}
+
 /**
  * Player-controlled comic origami paper plane with upgradeable gliding stats,
  * swappable 3D origami models, barrel rolls, thermal riding, and crash detection.
@@ -666,6 +854,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
   const leftTrail = createWindRibbon(scene);
   const rightTrail = createWindRibbon(scene);
   const rollVortex = createBarrelRollVortex(scene);
+  const boostCone = createBoostSlipstreamCone(container, sharedUniforms);
 
   let currentModel = null;
   let flightStats = computeFlightStats(createDefaultProgress());
@@ -720,6 +909,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     leftTrail.setColors(def.colors.trailCore, def.colors.trailLeft, def.colors.trailRight);
     rightTrail.setColors(def.colors.trailCore, def.colors.trailLeft, def.colors.trailRight);
     rollVortex.setColors(def.colors.trailCore, def.colors.trailLeft, def.colors.trailRight);
+    boostCone.setColors(def.colors.trailLeft, def.colors.trailRight);
     syncTransform(0, 0);
     leftTrail.reset(_leftTipWorld);
     rightTrail.reset(_rightTipWorld);
@@ -790,6 +980,17 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
       speedRatio * 0.065 +
       ribbonBoostScale * 0.06 +
       rollArc * 0.095;
+
+    const slipIntensity = state.crashed
+      ? 0
+      : Math.min(
+          1.0,
+          boostBlend * 0.92 +
+            (state.surgeTimer > 0 ? Math.min(1, state.surgeTimer) * 0.65 : 0) +
+            Math.max(0, (state.speed - 36) / 16) * 0.45 +
+            rollArc * 0.5
+        );
+    boostCone.setIntensity(slipIntensity);
 
     if (dt > 0) {
       leftTrail.update(_leftTipWorld, _right, ribbonWidth, Math.min(ribbonOpacity, 0.96));
@@ -1190,12 +1391,17 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     outRight.copy(_rightTipWorld);
   }
 
+  function addBreeze(amount = 0.1) {
+    state.breeze = Math.min(1.0, state.breeze + amount);
+  }
+
   function dispose() {
     if (currentModel) currentModel.dispose();
     paperTex.dispose();
     leftTrail.dispose();
     rightTrail.dispose();
     rollVortex.dispose();
+    boostCone.dispose();
   }
 
   setPlaneDef(initialPlaneDef);
@@ -1213,6 +1419,7 @@ export function createPaperPlane(scene, sharedUniforms, initialPlaneDef = PLANES
     tryStartBarrelRoll,
     onBarrelRollRingCatch,
     triggerRingSurge,
+    addBreeze,
     getForward,
     getWingTipWorldPositions,
     dispose,

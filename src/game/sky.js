@@ -86,7 +86,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       sky = mix(sky, vec3(1.0, 0.99, 0.98), dots);
     }
 
-    // Crisp comic sun / moon disc + concentric halo rings (uSunDirection is pre-normalized)
+    // Crisp comic sun / moon disc + concentric halo rings + rotating subtle comic sunburst rays!
     float sunDot = max(dot(dir, uSunDirection), 0.0);
     float s2 = sunDot * sunDot;
     float s4 = s2 * s2;
@@ -95,8 +95,32 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float innerHalo = smoothstep(0.992, 0.996, sunDot) * 0.4;
     float sunDisc = smoothstep(0.9966, 0.9974, sunDot);
 
-    sky += uSunRingColor * (sunGlow + outerRing * 0.55 + innerHalo);
+    // Subtle rotating comic sunburst rays around the sun (faded softly into sky)
+    vec3 sunUp = abs(uSunDirection.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    vec3 sunRight = normalize(cross(sunUp, uSunDirection));
+    vec3 sunOrthoUp = cross(uSunDirection, sunRight);
+    float rayAngle = atan(dot(dir, sunOrthoUp), dot(dir, sunRight));
+    float rayPattern = smoothstep(0.28, 0.78, sin(rayAngle * 14.0 + uTime * 0.18));
+    float rayEnvelope = smoothstep(0.84, 0.975, sunDot) * (1.0 - sunDisc) * (1.0 - horizonVeil);
+    float comicRays = rayPattern * rayEnvelope * 0.16;
+
+    sky += uSunRingColor * (sunGlow + outerRing * 0.55 + innerHalo + comicRays);
     sky = mix(sky, uSunColor, sunDisc);
+
+    // Shimmering stylized cel-ribbon aurora arches in Starlight Indigo twilight sky!
+    if (uStarVisibility > 0.15 && h > 0.08 && h < 0.74) {
+      float az = atan(dir.z, dir.x);
+      float waveY1 = 0.26 + sin(az * 2.4 + uTime * 0.32) * 0.08 + cos(az * 4.1 - uTime * 0.22) * 0.04;
+      float waveY2 = 0.38 + cos(az * 3.1 - uTime * 0.28) * 0.07 + sin(az * 5.2 + uTime * 0.18) * 0.03;
+      float ribbon1 = exp(-pow((h - waveY1) * 14.0, 2.0));
+      float ribbon2 = exp(-pow((h - waveY2) * 16.0, 2.0));
+      float curtain = 0.58 + 0.42 * sin(az * 18.0 + uTime * 0.85 + h * 12.0);
+      float auroraStep1 = smoothstep(0.22, 0.58, ribbon1 * curtain);
+      float auroraStep2 = smoothstep(0.24, 0.62, ribbon2 * (1.2 - curtain * 0.4));
+      vec3 auroraCol = mix(vec3(0.38, 0.89, 1.0), vec3(1.0, 0.31, 0.65), smoothstep(-0.3, 0.5, sin(az * 2.0 + uTime * 0.4)));
+      float auroraAmt = (auroraStep1 * 0.34 + auroraStep2 * 0.24) * uStarVisibility * (1.0 - horizonVeil);
+      sky = mix(sky, auroraCol, clamp(auroraAmt, 0.0, 0.46));
+    }
 
     // Twinkling 4-point sparkle stars in Starlight Indigo + faint ethereal zenith stars high above the clouds!
     float effectiveStars = max(uStarVisibility, uAboveClouds * 0.42 * smoothstep(0.24, 0.72, h));

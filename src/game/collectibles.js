@@ -108,6 +108,33 @@ const PETAL_COLORS = [
 const WATER_SPRAY_COLOR = new THREE.Color('#eefcff');
 const MOTE_COLOR = new THREE.Color('#fff7cc');
 
+const BIOME_MOTE_PALETTES = {
+  cobalt: [
+    new THREE.Color('#fffdf6'),
+    new THREE.Color('#ffd23a'),
+    new THREE.Color('#62e3ff'),
+    new THREE.Color('#fff7cc'),
+  ],
+  sakura: [
+    new THREE.Color('#ffb8dc'),
+    new THREE.Color('#ff7eb6'),
+    new THREE.Color('#fff4f8'),
+    new THREE.Color('#ffd269'),
+  ],
+  mint: [
+    new THREE.Color('#ffffff'),
+    new THREE.Color('#62e3ff'),
+    new THREE.Color('#7affea'),
+    new THREE.Color('#ffe047'),
+  ],
+  starlight: [
+    new THREE.Color('#62e3ff'),
+    new THREE.Color('#ff4fa6'),
+    new THREE.Color('#ffd23a'),
+    new THREE.Color('#c79eff'),
+  ],
+};
+
 /**
  * Manages cel-shaded golden wind rings (and hot-pink Barrel Roll target rings),
  * comic cyan/cream thermal updrafts, and a high-capacity pooled InstancedMesh particle system.
@@ -880,14 +907,28 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       }
     }
 
-    // Update compacted active particles (54 ambient motes + only currently alive burst particles!)
+    // Update compacted active particles (54 biome-adaptive ambient motes + alive burst particles!)
     const moteSpan = 98;
     const halfMoteSpan = moteSpan * 0.5;
+    const isSakuraMotes = currentMoteBiome === 'sakura';
+    const isMintMotes = currentMoteBiome === 'mint';
     for (let i = 0; i < AMBIENT_MOTES; i++) {
       const p = particles[i];
-      p.y += p.vy * dt;
-      p.x += Math.sin(elapsedTime * 0.75 + i) * 0.7 * dt;
-      p.z += Math.cos(elapsedTime * 0.65 + i) * 0.7 * dt;
+      if (isSakuraMotes) {
+        // Tumbling cherry blossom petals drifting lazily downward & swaying!
+        p.y -= (0.9 + (i % 4) * 0.28) * dt;
+        p.x += Math.sin(elapsedTime * 1.4 + i * 1.1) * 2.4 * dt;
+        p.z += Math.cos(elapsedTime * 1.1 + i * 0.9) * 1.8 * dt;
+      } else if (isMintMotes) {
+        // Buoyant iridescent sea bubbles rising smoothly on ocean breezes
+        p.y += (0.85 + p.vy * 0.7) * dt;
+        p.x += Math.sin(elapsedTime * 1.1 + i) * 1.3 * dt;
+        p.z += Math.cos(elapsedTime * 0.9 + i) * 1.3 * dt;
+      } else {
+        p.y += p.vy * dt;
+        p.x += Math.sin(elapsedTime * 0.75 + i) * 0.85 * dt;
+        p.z += Math.cos(elapsedTime * 0.65 + i) * 0.85 * dt;
+      }
 
       if (p.x - px > halfMoteSpan) p.x -= moteSpan;
       else if (p.x - px < -halfMoteSpan) p.x += moteSpan;
@@ -896,11 +937,11 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
       if (p.y - py > 34) p.y -= 68;
       else if (p.y - py < -34) p.y += 68;
 
-      const twinkle = 0.72 + 0.3 * Math.sin(elapsedTime * 2.6 + i * 1.7);
+      const twinkle = 0.72 + 0.32 * Math.sin(elapsedTime * (isSakuraMotes ? 3.2 : 2.6) + i * 1.7);
       _pos.set(p.x, p.y, p.z);
-      _euler.set(elapsedTime + i, elapsedTime * 0.9 + i, 0);
+      _euler.set(elapsedTime * (isSakuraMotes ? 2.2 : 1.0) + i, elapsedTime * 1.2 + i, isSakuraMotes ? elapsedTime * 1.5 : 0);
       _quat.setFromEuler(_euler);
-      _scale.setScalar(p.size * twinkle);
+      _scale.setScalar(p.size * twinkle * (isSakuraMotes ? 1.28 : 1.0));
       _mat.compose(_pos, _quat, _scale);
       particlesMesh.setMatrixAt(i, _mat);
     }
@@ -961,6 +1002,20 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
     return thermalStrength;
   }
 
+  let currentMoteBiome = 'cobalt';
+  function setBiomeMotes(biomeId) {
+    const key = BIOME_MOTE_PALETTES[biomeId] ? biomeId : 'cobalt';
+    if (key === currentMoteBiome) return;
+    currentMoteBiome = key;
+    const pal = BIOME_MOTE_PALETTES[key];
+    for (let i = 0; i < AMBIENT_MOTES; i++) {
+      const col = pal[i % pal.length];
+      particles[i].color.copy(col);
+      particlesMesh.setColorAt(i, col);
+    }
+    particleColorsDirty = true;
+  }
+
   function dispose() {
     outerRingGeo.dispose();
     outerRingMat.dispose();
@@ -974,6 +1029,7 @@ export function createCollectiblesSystem(scene, sharedUniforms) {
 
   return {
     update,
+    setBiomeMotes,
     getThermalTelemetry: () => thermalTelemetry,
     resetCollected,
     setRunStarterRings,

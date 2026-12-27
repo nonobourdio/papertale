@@ -7,7 +7,7 @@ const PROGRESS_STORAGE_KEY = 'papertale_progression_v1';
  * Unlockable origami planes available in the Paper Hangar shop.
  * Each plane has a distinct 3D fold silhouette, colorway, trail palette, and flight perks.
  */
-export const PLANE_ORDER = ['classic', 'dart', 'glider', 'starlight'];
+export const PLANE_ORDER = ['classic', 'dart', 'crane', 'glider', 'comet', 'starlight'];
 
 export const PLANES = {
   classic: {
@@ -66,9 +66,37 @@ export const PLANES = {
     statBadges: ['+SPEED', '+AGILITY'],
   },
 
+  crane: {
+    id: 'crane',
+    code: '03',
+    name: 'Festival Crane',
+    tagline: 'Graceful gull-wing origami crane with high-crest balance & buoyant glide.',
+    cost: 75,
+    shape: 'crane',
+    colors: {
+      wing: '#fff7e0',
+      keel: '#ffe099',
+      leftStripe: '#ff5964',
+      rightStripe: '#1a6dff',
+      nose: '#ff4fa6',
+      ink: '#1b1540',
+      trailCore: '#fffdf6',
+      trailLeft: '#ffd23a',
+      trailRight: '#ff5964',
+    },
+    bonuses: {
+      speed: 2.6,
+      glide: 0.26,
+      breeze: 0.2,
+      handling: 0.22,
+      coinBonus: 0,
+    },
+    statBadges: ['+GLIDE', '++HANDLING'],
+  },
+
   glider: {
     id: 'glider',
-    code: '03',
+    code: '04',
     name: 'Mint Albatross',
     tagline: 'Wide soaring wings cut sink rate & lift higher in thermals.',
     cost: 110,
@@ -94,9 +122,37 @@ export const PLANES = {
     statBadges: ['++GLIDE', '+THERMALS'],
   },
 
+  comet: {
+    id: 'comet',
+    code: '05',
+    name: 'Comet Canard',
+    tagline: 'Twin-canard supersonic fold built for lightning dives & rapid boost tanks.',
+    cost: 185,
+    shape: 'comet',
+    colors: {
+      wing: '#1f63f2',
+      keel: '#133b9e',
+      leftStripe: '#ffd23a',
+      rightStripe: '#62e3ff',
+      nose: '#ff4fa6',
+      ink: '#fffdf6',
+      trailCore: '#62e3ff',
+      trailLeft: '#ffd23a',
+      trailRight: '#ff4fa6',
+    },
+    bonuses: {
+      speed: 4.6,
+      glide: 0.30,
+      breeze: 0.34,
+      handling: 0.24,
+      coinBonus: 0,
+    },
+    statBadges: ['++SPEED', '++BOOST'],
+  },
+
   starlight: {
     id: 'starlight',
-    code: '04',
+    code: '06',
     name: 'Starlight Nova',
     tagline: 'Twin-tail cosmic fold. Elite reach +1 bonus coin on every ring!',
     cost: 280,
@@ -406,6 +462,7 @@ export function isBiomeUnlocked(progress, biomeId) {
 }
 
 export function getNextLockedBiome(progress) {
+  if (progress.unlockAllPreview) return null;
   for (const id of BIOME_ORDER) {
     if (!progress.unlockedBiomes.includes(id)) {
       return BIOMES[id];

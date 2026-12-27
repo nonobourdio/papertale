@@ -243,6 +243,40 @@ async function toggleFullscreen() {
   syncFullscreenUI();
 }
 
+const comicCalloutEls = Array.from(document.querySelectorAll('#comic-fx-layer .comic-pop-callout'));
+comicCalloutEls.forEach((el) => {
+  el.addEventListener('animationend', () => el.classList.remove('is-active'));
+});
+let comicCalloutCursor = 0;
+
+function triggerComicCallout(spec) {
+  if (!spec || !spec.text || comicCalloutEls.length === 0) return;
+  const el = comicCalloutEls[comicCalloutCursor];
+  comicCalloutCursor = (comicCalloutCursor + 1) % comicCalloutEls.length;
+
+  const badge = el.querySelector('.comic-pop-badge');
+  const sub = el.querySelector('.comic-pop-sub');
+  if (badge) badge.textContent = spec.text;
+  if (sub) sub.textContent = spec.sub || '';
+
+  // Anchor cleanly off-center so the paper plane in the viewport center stays unobstructed!
+  const sideBias = comicCalloutCursor % 2 === 0 ? -1 : 1;
+  const xPct = typeof spec.xPct === 'number' ? spec.xPct : 50 + sideBias * (17 + Math.random() * 10);
+  const yPct = typeof spec.yPct === 'number' ? spec.yPct : 26 + Math.random() * 14;
+  el.style.left = `${xPct.toFixed(1)}%`;
+  el.style.top = `${yPct.toFixed(1)}%`;
+
+  const tilt = sideBias * (4 + Math.random() * 6);
+  el.style.setProperty('--pop-rot-start', `${(tilt * 1.8).toFixed(1)}deg`);
+  el.style.setProperty('--pop-rot-mid', `${(-tilt * 0.6).toFixed(1)}deg`);
+  el.style.setProperty('--pop-rot-end', `${(tilt * 0.45).toFixed(1)}deg`);
+
+  el.classList.remove('is-active', 'tone-star', 'tone-cyan', 'tone-pink', 'tone-paper');
+  el.classList.add(`tone-${spec.tone || 'star'}`);
+  void el.offsetWidth;
+  el.classList.add('is-active');
+}
+
 function buildPlanePreviewSvg(plane) {
   const c = plane.colors;
   if (plane.shape === 'dart') {
@@ -254,6 +288,16 @@ function buildPlanePreviewSvg(plane) {
         <path d="M78 14L57 22L63 24L78 14Z" fill="${c.nose}"/>
       </svg>`;
   }
+  if (plane.shape === 'crane') {
+    return `
+      <svg viewBox="0 0 88 54" width="76" height="46" fill="none" aria-hidden="true">
+        <path d="M72 15L8 24L32 33L72 15Z" fill="${c.wing}" stroke="${c.ink}" stroke-width="2.5" stroke-linejoin="round"/>
+        <path d="M72 15L32 33L38 45L72 15Z" fill="${c.keel}" stroke="${c.ink}" stroke-width="2.5" stroke-linejoin="round"/>
+        <path d="M62 18L79 7L71 19Z" fill="${c.nose}" stroke="${c.ink}" stroke-width="2.1" stroke-linejoin="round"/>
+        <path d="M26 25L12 11L34 23Z" fill="${c.leftStripe}" stroke="${c.ink}" stroke-width="2.1" stroke-linejoin="round"/>
+        <path d="M72 15L47 36L66 40L72 15Z" fill="${c.rightStripe}" stroke="${c.ink}" stroke-width="2" stroke-linejoin="round"/>
+      </svg>`;
+  }
   if (plane.shape === 'glider') {
     return `
       <svg viewBox="0 0 88 54" width="76" height="46" fill="none" aria-hidden="true">
@@ -261,6 +305,17 @@ function buildPlanePreviewSvg(plane) {
         <path d="M72 13L32 34L37 47L72 13Z" fill="${c.keel}" stroke="${c.ink}" stroke-width="2.6" stroke-linejoin="round"/>
         <path d="M72 13L45 38L74 44L72 13Z" fill="${c.rightStripe}" stroke="${c.ink}" stroke-width="2.2" stroke-linejoin="round"/>
         <path d="M16 23L6 15L10 25Z" fill="${c.leftStripe}" stroke="${c.ink}" stroke-width="2" stroke-linejoin="round"/>
+      </svg>`;
+  }
+  if (plane.shape === 'comet') {
+    return `
+      <svg viewBox="0 0 88 54" width="76" height="46" fill="none" aria-hidden="true">
+        <path d="M80 14L10 26L34 34L80 14Z" fill="${c.wing}" stroke="${c.ink}" stroke-width="2.5" stroke-linejoin="round"/>
+        <path d="M80 14L34 34L40 46L80 14Z" fill="${c.keel}" stroke="${c.ink}" stroke-width="2.5" stroke-linejoin="round"/>
+        <path d="M64 17L55 9L52 19Z" fill="${c.leftStripe}" stroke="${c.ink}" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M35 23L27 11L43 21Z" fill="${c.rightStripe}" stroke="${c.ink}" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M80 14L48 37L67 42L80 14Z" fill="${c.leftStripe}" stroke="${c.ink}" stroke-width="2.1" stroke-linejoin="round"/>
+        <path d="M80 14L62 20L67 23L80 14Z" fill="${c.nose}"/>
       </svg>`;
   }
   if (plane.shape === 'nova') {
@@ -552,7 +607,6 @@ function renderDeathScreen(summary) {
     deathRetryLabel.textContent = `RETRY LVL ${lvl.code}`;
   } else {
     deathBiomeBadge.textContent = `${summary.biome.code} ${summary.biome.name.toUpperCase()}`;
-    deathEnergyTag.classList.toggle('hidden', !summary.crashOutOfEnergy);
     deathHeading.textContent = summary.crashSurface === 'water' ? 'SPLASHED!' : 'CRASHED!';
     deathNewBest.classList.toggle('hidden', !summary.isNewBest);
 
@@ -886,6 +940,10 @@ const game = createGame(canvas, {
 
   onWaypointUpdate(wp) {
     updateWaypointIndicator(wp);
+  },
+
+  onComicCallout(spec) {
+    triggerComicCallout(spec);
   },
 
   onModeChange(mode) {

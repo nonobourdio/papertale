@@ -1,6 +1,44 @@
 import * as THREE from 'three';
 import { getLockedBiome, sampleBiomeWeights } from './biomes.js';
 import { createCelMaterial } from './shaders/celMaterial.js';
+import { createWaterSystem } from './water.js';
+import {
+  createBeachUmbrellaCanopyGeo,
+  createBeachUmbrellaPoleGeo,
+  createBridgeAccentGeometry,
+  createBridgeDeckGeometry,
+  createBuoyBeaconGeo,
+  createBuoyBodyGeo,
+  createCrystalClusterGeometry,
+  createDetailedCottageRoofGeo,
+  createDetailedCottageWallGeo,
+  createDetailedCottageWindowGeo,
+  createLighthouseBeamGeo,
+  createLilyPadGeo,
+  createLotusBloomGeo,
+  createMonolithArchGeo,
+  createMonolithRingGeo,
+  createMushroomCapGeo,
+  createMushroomStemGeo,
+  createObservatoryBaseGeo,
+  createObservatoryDomeGeo,
+  createObservatoryGlowGeo,
+  createOrigamiBoatHullGeo,
+  createOrigamiBoatSailGeo,
+  createPagodaBodyGeo,
+  createPagodaGlowGeo,
+  createPagodaRoofGeo,
+  createPalmCrownGeo,
+  createPalmTrunkGeo,
+  createRockClusterGeo,
+  createStoneLanternCoreGeo,
+  createStoneLanternGeo,
+  createToriiGateGeometry,
+  createWindmillBladesGeometry,
+  createWoodenPierGeo,
+  fillUniformVertexColors,
+  mergeGeometriesWithShade,
+} from './props3d.js';
 import {
   CHUNK_SIZE,
   WATER_LEVEL,
@@ -18,7 +56,7 @@ const CHUNK_STEP = CHUNK_SIZE / SEGMENTS; // 5.0m exact vertex grid spacing
 const CHUNK_GRID_STRIDE = SEGMENTS + 3; // 43x43 height buffer (chunk + 1-cell border for seamless normals)
 const _chunkHeights = new Float32Array(CHUNK_GRID_STRIDE * CHUNK_GRID_STRIDE);
 
-// Pre-allocated scratch objects
+// Pre-allocated scratch objects (zero per-frame heap allocations)
 const _normal = new THREE.Vector3();
 const _color = new THREE.Color();
 const _mat = new THREE.Matrix4();
@@ -28,7 +66,7 @@ const _scale = new THREE.Vector3();
 const _euler = new THREE.Euler();
 const _bw = { cobalt: 1, sakura: 0, mint: 0, starlight: 0, dominant: 'cobalt' };
 
-// Biome-curated vibrant pop palettes for foliage, roofs, cottages & flowers
+// Biome-curated vibrant pop palettes for foliage, roofs, cottages, sails, umbrellas & mushrooms
 const BIOME_TREE_PALETTES = {
   cobalt: {
     pines: [new THREE.Color('#28b573'), new THREE.Color('#1fa688'), new THREE.Color('#39cc6b'), new THREE.Color('#21966d')],
@@ -36,6 +74,8 @@ const BIOME_TREE_PALETTES = {
     roofs: [new THREE.Color('#ff4fa6'), new THREE.Color('#ffd23a'), new THREE.Color('#1f63f2'), new THREE.Color('#ff7347')],
     walls: [new THREE.Color('#fffdf6'), new THREE.Color('#eaf8ff'), new THREE.Color('#fff4d6')],
     flowers: [new THREE.Color('#ffd23a'), new THREE.Color('#ff4fa6'), new THREE.Color('#62e3ff'), new THREE.Color('#fffdf6')],
+    sails: [new THREE.Color('#ff4fa6'), new THREE.Color('#ffd23a'), new THREE.Color('#1f63f2'), new THREE.Color('#fffdf6')],
+    mushrooms: [new THREE.Color('#ff4fa6'), new THREE.Color('#ff6b4a'), new THREE.Color('#ffd23a')],
   },
   sakura: {
     pines: [new THREE.Color('#e8569c'), new THREE.Color('#c74bc9'), new THREE.Color('#ff7aa8'), new THREE.Color('#9c4bd4')],
@@ -43,6 +83,8 @@ const BIOME_TREE_PALETTES = {
     roofs: [new THREE.Color('#d92b6b'), new THREE.Color('#7038d4'), new THREE.Color('#ff6b4a'), new THREE.Color('#ffd23a')],
     walls: [new THREE.Color('#fff7fa'), new THREE.Color('#ffeed9'), new THREE.Color('#f7e8ff')],
     flowers: [new THREE.Color('#fffdf6'), new THREE.Color('#ff4fa6'), new THREE.Color('#ffd23a'), new THREE.Color('#ffb8dc')],
+    sails: [new THREE.Color('#fffdf6'), new THREE.Color('#ff4fa6'), new THREE.Color('#ffd23a'), new THREE.Color('#ff85b3')],
+    mushrooms: [new THREE.Color('#ff4fa6'), new THREE.Color('#ffb8d2'), new THREE.Color('#ffd23a')],
   },
   mint: {
     pines: [new THREE.Color('#00bfa6'), new THREE.Color('#1fd699'), new THREE.Color('#009cd4'), new THREE.Color('#3de683')],
@@ -50,6 +92,8 @@ const BIOME_TREE_PALETTES = {
     roofs: [new THREE.Color('#ff5964'), new THREE.Color('#1a6dff'), new THREE.Color('#ffd23a'), new THREE.Color('#ff4fa6')],
     walls: [new THREE.Color('#ffffff'), new THREE.Color('#ebfffc'), new THREE.Color('#fff9db')],
     flowers: [new THREE.Color('#ffe047'), new THREE.Color('#ffffff'), new THREE.Color('#ff5964'), new THREE.Color('#62e3ff')],
+    sails: [new THREE.Color('#ff5964'), new THREE.Color('#ffd23a'), new THREE.Color('#fffdf6'), new THREE.Color('#1a6dff')],
+    mushrooms: [new THREE.Color('#ff5964'), new THREE.Color('#62e3ff'), new THREE.Color('#ffd23a')],
   },
   starlight: {
     pines: [new THREE.Color('#3b289c'), new THREE.Color('#5a2ec7'), new THREE.Color('#2743b8'), new THREE.Color('#7a32cc')],
@@ -57,6 +101,8 @@ const BIOME_TREE_PALETTES = {
     roofs: [new THREE.Color('#ff4fa6'), new THREE.Color('#62e3ff'), new THREE.Color('#ffd23a'), new THREE.Color('#8e4dff')],
     walls: [new THREE.Color('#2c2263'), new THREE.Color('#3b2c82'), new THREE.Color('#231a52')],
     flowers: [new THREE.Color('#62e3ff'), new THREE.Color('#ff4fa6'), new THREE.Color('#ffd23a'), new THREE.Color('#b58cff')],
+    sails: [new THREE.Color('#62e3ff'), new THREE.Color('#ff4fa6'), new THREE.Color('#ffd23a'), new THREE.Color('#b58cff')],
+    mushrooms: [new THREE.Color('#62e3ff'), new THREE.Color('#ff4fa6'), new THREE.Color('#b58cff')],
   },
 };
 
@@ -67,214 +113,53 @@ const CRYSTAL_COLORS = [
   new THREE.Color('#a678ff'),
 ];
 
-const WATER_VERTEX_SHADER = /* glsl */ `
+const PALM_COLORS = [
+  new THREE.Color('#22d99b'),
+  new THREE.Color('#3ee87e'),
+  new THREE.Color('#00c49a'),
+  new THREE.Color('#5ce085'),
+];
+
+const UMBRELLA_COLORS = [
+  new THREE.Color('#ff4fa6'),
+  new THREE.Color('#ffd23a'),
+  new THREE.Color('#1a6dff'),
+  new THREE.Color('#ff5964'),
+  new THREE.Color('#62e3ff'),
+];
+
+const LOTUS_COLORS = [
+  new THREE.Color('#ff73b3'),
+  new THREE.Color('#fffdf6'),
+  new THREE.Color('#ffd23a'),
+];
+
+const LIGHTHOUSE_BEAM_VERT = /* glsl */ `
+  varying vec2 vUv;
   varying vec3 vWorldPos;
   void main() {
-    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vUv = uv;
+    vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
-const WATER_FRAGMENT_SHADER = /* glsl */ `
-  uniform float uTime;
-  uniform vec3 uDeepColor;
-  uniform vec3 uShallowColor;
-  uniform vec3 uFoamColor;
-  uniform vec3 uSpecularColor;
-  uniform vec3 uSunDirection;
-  uniform vec3 uHorizonFogColor;
-  uniform float uFogDensity;
-  uniform float uHalftoneGlobal;
-
+const LIGHTHOUSE_BEAM_FRAG = /* glsl */ `
+  uniform vec3 uColor;
+  varying vec2 vUv;
   varying vec3 vWorldPos;
-
   void main() {
-    vec3 toCam = cameraPosition - vWorldPos;
-    float dist = length(toCam);
-    float horizDist = length(toCam.xz);
-    vec3 viewDir = toCam / max(dist, 0.0001);
-
-    // Organic rotated multi-wave flow (zero checkerboard artifacts!)
-    vec2 p = vWorldPos.xz;
-    vec2 p1 = vec2(p.x * 0.86 - p.y * 0.50, p.x * 0.50 + p.y * 0.86);
-    vec2 p2 = vec2(p.x * 0.38 + p.y * 0.92, -p.x * 0.92 + p.y * 0.38);
-
-    float w1 = sin(p1.x * 0.21 + uTime * 1.05 + sin(p1.y * 0.14) * 1.5);
-    float w2 = sin(p2.x * 0.29 - uTime * 0.78 + cos(p2.y * 0.18) * 1.2);
-    float w3 = sin(p.y * 0.38 + uTime * 1.35 + sin(p.x * 0.24) * 1.1);
-    float wave = w1 * 0.45 + w2 * 0.35 + w3 * 0.20;
-
-    // Stylized cel-quantized cartoon water bands!
-    float band = smoothstep(-0.18, -0.05, wave) * 0.55 + smoothstep(0.32, 0.44, wave) * 0.45;
-    vec3 col = mix(uDeepColor, uShallowColor, band);
-
-    // Crisp comic white wave crests / graphic water dashes
-    float crest = smoothstep(0.68, 0.78, wave);
-    col = mix(col, uFoamColor, crest * 0.46);
-
-    // Subtle halftone texture in deeper water troughs
-    if (uHalftoneGlobal > 0.01) {
-      float deepMask = 1.0 - smoothstep(-0.25, 0.12, wave);
-      if (deepMask > 0.005) {
-        vec2 rot = vec2(
-          gl_FragCoord.x * 0.88 - gl_FragCoord.y * 0.47,
-          gl_FragCoord.x * 0.47 + gl_FragCoord.y * 0.88
-        );
-        float dotMask = 1.0 - smoothstep(0.16, 0.25, length(fract(rot * 0.125) - 0.5));
-        float distFade = exp(-dist * 0.007);
-        col = mix(col, uDeepColor * 0.65, dotMask * deepMask * 0.26 * distFade * uHalftoneGlobal);
-      }
-    }
-
-    // Crisp cel sun reflection band across the water (uSunDirection is pre-normalized)
-    vec3 normal = normalize(vec3((w1 + w2 * 0.5) * 0.04, 1.0, (w2 - w3 * 0.5) * 0.04));
-    vec3 halfVec = normalize(uSunDirection + viewDir);
-    float ndh = max(dot(normal, halfVec), 0.0);
-    float s2 = ndh * ndh;
-    float s4 = s2 * s2;
-    float s8 = s4 * s4;
-    float s16 = s8 * s8;
-    float spec = (s16 * s16) * s8; // exact ndh^40 without pow()
-    float celSpec = smoothstep(0.38, 0.52, spec);
-    col = mix(col, uSpecularColor, celSpec * 0.72);
-
-    // Match celMaterial's horizon veil so water melts seamlessly into the sky & terrain vista
-    float expFog = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-    float veil = smoothstep(740.0, 1040.0, horizDist);
-    veil = veil * veil * (3.0 - 2.0 * veil);
-    float fogFactor = clamp(max(expFog, veil), 0.0, 1.0);
-    col = mix(col, uHorizonFogColor, fogFactor);
-
-    gl_FragColor = vec4(col, mix(0.91, 1.0, fogFactor));
+    // vUv.y = 1 at tip (beacon), 0 at far open mouth of ConeGeometry
+    float lengthFade = smoothstep(0.02, 0.88, vUv.y) * smoothstep(1.0, 0.90, vUv.y);
+    float horizDist = length(vWorldPos.xz - cameraPosition.xz);
+    float distFade = 1.0 - smoothstep(130.0, 220.0, horizDist);
+    float alpha = 0.24 * lengthFade * distFade;
+    if (alpha < 0.005) discard;
+    gl_FragColor = vec4(uColor, alpha);
     #include <colorspace_fragment>
   }
 `;
-
-function mergeGeometriesWithShade(parts, withVertexColors = false) {
-  const geo = new THREE.BufferGeometry();
-  const positions = [];
-  const normals = [];
-  const uvs = [];
-  const colors = withVertexColors ? [] : null;
-  for (let s = 0; s < parts.length; s++) {
-    const { geo: src, shade = 1.0 } = parts[s];
-    const ni = src.index ? src.toNonIndexed() : src;
-    const p = ni.attributes.position.array;
-    const n = ni.attributes.normal.array;
-    const u = ni.attributes.uv ? ni.attributes.uv.array : null;
-    for (let i = 0; i < p.length; i++) positions.push(p[i]);
-    for (let i = 0; i < n.length; i++) normals.push(n[i]);
-    if (u) {
-      for (let i = 0; i < u.length; i++) uvs.push(u[i]);
-    } else {
-      for (let i = 0; i < (p.length / 3) * 2; i++) uvs.push(0);
-    }
-    if (colors) {
-      for (let i = 0; i < p.length; i++) colors.push(shade);
-    }
-    if (ni !== src) ni.dispose();
-    src.dispose();
-  }
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  if (colors) {
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  }
-  return geo;
-}
-
-function fillUniformVertexColors(geo, shade = 1.0) {
-  const count = geo.attributes.position.count;
-  const arr = new Float32Array(count * 3);
-  arr.fill(shade);
-  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return geo;
-}
-
-function mergeBoxes(specs) {
-  const geo = new THREE.BufferGeometry();
-  const positions = [];
-  const normals = [];
-  const uvs = [];
-  for (let s = 0; s < specs.length; s++) {
-    const [cx, cy, cz, sx, sy, sz] = specs[s];
-    const b = new THREE.BoxGeometry(sx, sy, sz);
-    b.translate(cx, cy, cz);
-    const ni = b.toNonIndexed();
-    const p = ni.attributes.position.array;
-    const n = ni.attributes.normal.array;
-    const u = ni.attributes.uv.array;
-    for (let i = 0; i < p.length; i++) positions.push(p[i]);
-    for (let i = 0; i < n.length; i++) normals.push(n[i]);
-    for (let i = 0; i < u.length; i++) uvs.push(u[i]);
-    b.dispose();
-    ni.dispose();
-  }
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  return geo;
-}
-
-function createWindmillBladesGeometry() {
-  return mergeBoxes([
-    [0, 0, 0, 0.85, 0.85, 0.65],
-    [0, 2.9, 0, 0.24, 5.2, 0.16],
-    [0.5, 3.2, 0.06, 0.95, 3.9, 0.08],
-    [0, -2.9, 0, 0.24, 5.2, 0.16],
-    [-0.5, -3.2, 0.06, 0.95, 3.9, 0.08],
-    [2.9, 0, 0, 5.2, 0.24, 0.16],
-    [3.2, -0.5, 0.06, 3.9, 0.95, 0.08],
-    [-2.9, 0, 0, 5.2, 0.24, 0.16],
-    [-3.2, 0.5, 0.06, 3.9, 0.95, 0.08],
-  ]);
-}
-
-function createToriiGateGeometry() {
-  return mergeBoxes([
-    // Two tall vermilion pillars
-    [-4.2, 5.6, 0, 1.05, 11.2, 1.05],
-    [4.2, 5.6, 0, 1.05, 11.2, 1.05],
-    // Lower tie beam (nuki)
-    [0, 8.6, 0, 11.0, 0.85, 0.95],
-    // Upper sweeping lintel (kasagi)
-    [0, 11.1, 0, 13.4, 1.15, 1.35],
-    // Center tablet strut
-    [0, 9.8, 0, 0.9, 1.6, 0.9],
-  ]);
-}
-
-function createCrystalClusterGeometry() {
-  const geo = new THREE.BufferGeometry();
-  const positions = [];
-  const normals = [];
-  const uvs = [];
-  const pushSpire = (ox, oy, oz, rx, rz, rad, h) => {
-    const c = new THREE.CylinderGeometry(0.15, rad, h, 6);
-    c.translate(0, h * 0.5, 0);
-    c.rotateX(rx);
-    c.rotateZ(rz);
-    c.translate(ox, oy, oz);
-    const ni = c.toNonIndexed();
-    const p = ni.attributes.position.array;
-    const n = ni.attributes.normal.array;
-    const u = ni.attributes.uv.array;
-    for (let i = 0; i < p.length; i++) positions.push(p[i]);
-    for (let i = 0; i < n.length; i++) normals.push(n[i]);
-    for (let i = 0; i < u.length; i++) uvs.push(u[i]);
-    c.dispose();
-    ni.dispose();
-  };
-  pushSpire(0, 0, 0, 0, 0, 1.65, 11.5);
-  pushSpire(-1.5, 0, 0.7, 0.12, 0.28, 1.05, 6.8);
-  pushSpire(1.4, 0, -0.6, -0.15, -0.25, 1.1, 7.6);
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  return geo;
-}
 
 // Concentric square-to-circle far-vista terrain skirt rings outside the 3x3 chunk grid
 // Ring 0 matches the exact ±300m boundary & 5m vertex spacing (n=120/side) for zero cracks!
@@ -504,14 +389,17 @@ function populateChunkGeometry(chunk, cx, cz) {
 }
 
 /**
- * Endless 4-biome cel-shaded + halftone comic world with unique biome landmarks
- * (windmills, sakura torii gates, coastal striped lighthouses, glowing neon crystal spires).
+ * Endless 4-biome cel-shaded + halftone comic world with reworked interactive cartoon water
+ * and 15+ unique 3D landmarks & props (detailed cottages, arched river bridges, origami sailboats,
+ * lily pads & lotuses, piers & channel buoys, windmills, sakura torii gates, multi-tier pagodas,
+ * stone lanterns, palm trees, beach parasols, striped lighthouses with sweeping beams, toadstool
+ * mushrooms, layered rock cairns, crystal spires, floating rune arches, and star observatories).
  */
 export function createWorld(scene, atmosphere, sharedUniforms) {
   const group = new THREE.Group();
   scene.add(group);
 
-  // 1. Pooled 3x3 Cel-Shaded Terrain Chunks
+  // 1. Pooled 3x3 Cel-Shaded Terrain Chunks + Outer Vista Terrain Skirt
   const terrainMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
     vertexColors: true,
@@ -528,47 +416,27 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     chunks.push(chunk);
   }
 
-  // Seamless low-LOD outer vista terrain skirt extending past the 3x3 chunk grid to 1220m
   const outerSkirt = createOuterTerrainSkirt(terrainMat);
   group.add(outerSkirt.mesh);
 
-  // 2. Cel-Cartoon Water Plane (circular far-vista ocean matching the 1220m outer skirt)
-  const waterGeo = new THREE.CircleGeometry(1240, 48);
-  waterGeo.rotateX(-Math.PI / 2);
-  const waterUniforms = {
-    uTime: sharedUniforms.uTime,
-    uDeepColor: { value: atmosphere.waterDeep.clone() },
-    uShallowColor: { value: atmosphere.waterShallow.clone() },
-    uFoamColor: { value: atmosphere.waterFoam.clone() },
-    uSpecularColor: { value: atmosphere.waterSpec.clone() },
-    uSunDirection: sharedUniforms.uSunDir,
-    uHorizonFogColor: sharedUniforms.uHorizonFogColor,
-    uFogDensity: sharedUniforms.uFogDensity,
-    uHalftoneGlobal: sharedUniforms.uHalftoneGlobal,
-  };
-  const waterMat = new THREE.ShaderMaterial({
-    vertexShader: WATER_VERTEX_SHADER,
-    fragmentShader: WATER_FRAGMENT_SHADER,
-    uniforms: waterUniforms,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.CustomBlending,
-    blendSrc: THREE.SrcAlphaFactor,
-    blendDst: THREE.OneMinusSrcAlphaFactor,
-    blendSrcAlpha: THREE.ZeroFactor,
-    blendDstAlpha: THREE.OneFactor,
-  });
-  const waterMesh = new THREE.Mesh(waterGeo, waterMat);
-  waterMesh.position.y = WATER_LEVEL;
-  waterMesh.renderOrder = 1;
-  group.add(waterMesh);
+  // 2. Reworked Interactive Comic Water System (Bathymetry + Shore Foam + Caustics + Wake)
+  const water = createWaterSystem(group, atmosphere, sharedUniforms);
 
-  // 3. Shared Cel-Halftone Materials for Instanced Props & Landmarks (dissolve cleanly before chunk edge)
+  // 3. Shared Cel-Halftone Materials for Instanced Props & Landmarks
   const trunkMat = createCelMaterial(sharedUniforms, {
-    color: '#734b5c',
+    color: '#784e5e',
+    vertexColors: true,
     rimStrength: 0.18,
     halftoneScale: 5.5,
     halftoneAmount: 0.35,
+    propFade: true,
+  });
+  const woodMat = createCelMaterial(sharedUniforms, {
+    color: '#c98256',
+    vertexColors: true,
+    rimStrength: 0.24,
+    halftoneScale: 6.0,
+    halftoneAmount: 0.36,
     propFade: true,
   });
   const foliageMat = createCelMaterial(sharedUniforms, {
@@ -588,8 +456,9 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   });
   const roofMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
+    vertexColors: true,
     rimStrength: 0.42,
-    specularStrength: 0.22,
+    specularStrength: 0.24,
     halftoneScale: 5.5,
     halftoneAmount: 0.45,
     propFade: true,
@@ -603,10 +472,20 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     propFade: true,
   });
   const sailMat = createCelMaterial(sharedUniforms, {
-    color: '#fffdf6',
-    rimStrength: 0.35,
+    color: '#ffffff',
+    vertexColors: true,
+    rimStrength: 0.40,
+    specularStrength: 0.16,
     halftoneScale: 6.0,
-    halftoneAmount: 0.3,
+    halftoneAmount: 0.30,
+    propFade: true,
+  });
+  const boatHullMat = createCelMaterial(sharedUniforms, {
+    color: '#fffdf6',
+    rimStrength: 0.44,
+    specularStrength: 0.18,
+    halftoneScale: 5.5,
+    halftoneAmount: 0.32,
     propFade: true,
   });
   const toriiMat = createCelMaterial(sharedUniforms, {
@@ -634,6 +513,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   });
   const crystalMat = createCelMaterial(sharedUniforms, {
     color: '#ffffff',
+    vertexColors: true,
     emissive: '#62e3ff',
     emissiveIntensity: 0.55,
     rimStrength: 0.72,
@@ -644,9 +524,42 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   });
   const stoneMat = createCelMaterial(sharedUniforms, {
     color: '#a8b5d6',
+    vertexColors: true,
     rimStrength: 0.24,
     halftoneScale: 6.5,
     halftoneAmount: 0.42,
+    propFade: true,
+  });
+  const darkStoneMat = createCelMaterial(sharedUniforms, {
+    color: '#3f3185',
+    vertexColors: true,
+    rimStrength: 0.45,
+    halftoneScale: 6.0,
+    halftoneAmount: 0.42,
+    propFade: true,
+  });
+  const domeBrassMat = createCelMaterial(sharedUniforms, {
+    color: '#ffd23a',
+    vertexColors: true,
+    rimStrength: 0.58,
+    specularStrength: 0.6,
+    halftoneScale: 5.5,
+    halftoneAmount: 0.32,
+    propFade: true,
+  });
+  const lilyMat = createCelMaterial(sharedUniforms, {
+    color: '#2dd684',
+    rimStrength: 0.32,
+    halftoneScale: 6.5,
+    halftoneAmount: 0.32,
+    propFade: true,
+  });
+  const creamStemMat = createCelMaterial(sharedUniforms, {
+    color: '#fff6e0',
+    vertexColors: true,
+    rimStrength: 0.28,
+    halftoneScale: 6.0,
+    halftoneAmount: 0.34,
     propFade: true,
   });
   const flowerMat = createCelMaterial(sharedUniforms, {
@@ -657,15 +570,31 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     halftoneAmount: 0.0,
     propFade: true,
   });
+  const lighthouseBeamMat = new THREE.ShaderMaterial({
+    vertexShader: LIGHTHOUSE_BEAM_VERT,
+    fragmentShader: LIGHTHOUSE_BEAM_FRAG,
+    uniforms: {
+      uColor: { value: new THREE.Color('#fff199') },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
+  });
 
-  // Geometries (merge multi-part same-material props to halve draw calls & instance uploads)
-  const pineTrunkGeo = new THREE.CylinderGeometry(0.24, 0.44, 2.8, 6);
-  pineTrunkGeo.translate(0, 1.4, 0);
+  // 4. Procedural 3D Geometries
+  const pineTrunkGeo = fillUniformVertexColors(
+    new THREE.CylinderGeometry(0.24, 0.44, 2.8, 6).translate(0, 1.4, 0),
+    1.0
+  );
   const pineLowerPart = new THREE.ConeGeometry(2.45, 5.5, 7);
   pineLowerPart.translate(0, 4.7, 0);
   const pineUpperPart = new THREE.ConeGeometry(1.75, 4.6, 7);
   pineUpperPart.translate(0, 7.5, 0);
-  // Bake exact 1.0 lower / 1.12 upper vertex shade into one merged pine foliage mesh
   const pineFoliageGeo = mergeGeometriesWithShade(
     [
       { geo: pineLowerPart, shade: 1.0 },
@@ -674,28 +603,36 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     true
   );
 
-  const roundTrunkGeo = new THREE.CylinderGeometry(0.24, 0.42, 3.0, 6);
-  roundTrunkGeo.translate(0, 1.5, 0);
-  const roundCrownGeo = new THREE.IcosahedronGeometry(2.45, 1);
-  roundCrownGeo.translate(0, 4.7, 0);
-  fillUniformVertexColors(roundCrownGeo, 1.0);
+  const roundTrunkGeo = fillUniformVertexColors(
+    new THREE.CylinderGeometry(0.24, 0.42, 3.0, 6).translate(0, 1.5, 0),
+    1.0
+  );
+  const roundCrownGeo = fillUniformVertexColors(
+    new THREE.IcosahedronGeometry(2.45, 1).translate(0, 4.7, 0),
+    1.0
+  );
 
-  const cottageWallGeo = new THREE.BoxGeometry(5.0, 3.3, 4.2);
-  cottageWallGeo.translate(0, 1.65, 0);
-  const cottageRoofGeo = new THREE.ConeGeometry(4.0, 2.55, 4);
-  cottageRoofGeo.rotateY(Math.PI / 4);
-  cottageRoofGeo.scale(1.06, 1.0, 0.92);
-  cottageRoofGeo.translate(0, 4.45, 0);
-  const cottageWinGeo = new THREE.BoxGeometry(5.2, 0.95, 1.15);
-  cottageWinGeo.translate(0, 1.75, 0.5);
+  const palmTrunkGeo = createPalmTrunkGeo();
+  const palmCrownGeo = createPalmCrownGeo();
+
+  const cottageWallGeo = createDetailedCottageWallGeo();
+  const cottageRoofGeo = fillUniformVertexColors(createDetailedCottageRoofGeo(), 1.0);
+  const cottageWinGeo = createDetailedCottageWindowGeo();
 
   const millTowerGeo = new THREE.CylinderGeometry(1.3, 2.15, 8.8, 8);
   millTowerGeo.translate(0, 4.4, 0);
-  const millCapGeo = new THREE.ConeGeometry(1.8, 2.2, 8);
-  millCapGeo.translate(0, 9.8, 0);
-  const millBladesGeo = createWindmillBladesGeometry();
+  const millCapGeo = fillUniformVertexColors(
+    new THREE.ConeGeometry(1.8, 2.2, 8).translate(0, 9.8, 0),
+    1.0
+  );
+  const millBladesGeo = fillUniformVertexColors(createWindmillBladesGeometry(), 1.0);
 
   const toriiGeo = createToriiGateGeometry();
+  const pagodaBodyGeo = createPagodaBodyGeo();
+  const pagodaRoofGeo = createPagodaRoofGeo();
+  const pagodaGlowGeo = createPagodaGlowGeo();
+  const lanternBodyGeo = createStoneLanternGeo();
+  const lanternCoreGeo = createStoneLanternCoreGeo();
 
   const lhTowerGeo = new THREE.CylinderGeometry(1.45, 2.3, 12.0, 10);
   lhTowerGeo.translate(0, 6.0, 0);
@@ -703,25 +640,40 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   lhStripePart.translate(0, 4.2, 0);
   const lhCapPart = new THREE.ConeGeometry(1.85, 2.1, 10);
   lhCapPart.translate(0, 15.0, 0);
-  const lhAccentGeo = mergeGeometriesWithShade(
-    [{ geo: lhStripePart }, { geo: lhCapPart }],
-    false
-  );
+  const lhAccentGeo = mergeGeometriesWithShade([{ geo: lhStripePart }, { geo: lhCapPart }], false);
   const lhBeaconGeo = new THREE.CylinderGeometry(1.3, 1.3, 2.1, 10);
   lhBeaconGeo.translate(0, 13.0, 0);
+  const lhBeamGeo = createLighthouseBeamGeo();
 
   const crystalGeo = createCrystalClusterGeometry();
+  const monolithArchGeo = createMonolithArchGeo();
+  const monolithRingGeo = fillUniformVertexColors(createMonolithRingGeo(), 1.0);
+  const obsBaseGeo = createObservatoryBaseGeo();
+  const obsDomeGeo = createObservatoryDomeGeo();
+  const obsGlowGeo = createObservatoryGlowGeo();
+
+  const bridgeDeckGeo = createBridgeDeckGeometry();
+  const bridgeAccentGeo = createBridgeAccentGeometry();
+  const boatHullGeo = createOrigamiBoatHullGeo();
+  const boatSailGeo = createOrigamiBoatSailGeo();
+  const lilyPadGeo = createLilyPadGeo();
+  const lotusGeo = createLotusBloomGeo();
+  const pierGeo = createWoodenPierGeo();
+  const buoyBodyGeo = createBuoyBodyGeo();
+  const buoyBeaconGeo = createBuoyBeaconGeo();
+
+  const umbrellaPoleGeo = fillUniformVertexColors(createBeachUmbrellaPoleGeo(), 1.0);
+  const umbrellaCanopyGeo = fillUniformVertexColors(createBeachUmbrellaCanopyGeo(), 1.0);
+  const mushroomStemGeo = createMushroomStemGeo();
+  const mushroomCapGeo = createMushroomCapGeo();
+  const rockClusterGeo = createRockClusterGeo();
 
   const flowerGeo = new THREE.DodecahedronGeometry(0.56, 0);
   flowerGeo.scale(1.25, 0.65, 1.25);
   flowerGeo.translate(0, 0.25, 0);
 
-  const stoneGeo = new THREE.DodecahedronGeometry(1.2, 0);
-  stoneGeo.scale(1.3, 0.6, 1.0);
-  stoneGeo.translate(0, 0.25, 0);
-
   const _whiteInit = new THREE.Color('#ffffff');
-  const makeInstanced = (geo, mat, max, hasColor = false) => {
+  const makeInstanced = (geo, mat, max, hasColor = false, layer = 0) => {
     const im = new THREE.InstancedMesh(geo, mat, max);
     if (hasColor) {
       im.setColorAt(0, _whiteInit);
@@ -729,22 +681,42 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     }
     im.count = 0;
     im.frustumCulled = false;
+    if (layer !== 0) {
+      im.layers.set(layer);
+      im.renderOrder = 4;
+    }
     group.add(im);
     return im;
   };
 
-  const MAX_PINES = 460;
-  const MAX_ROUNDS = 360;
-  const MAX_COTTAGES = 50;
+  // Pre-allocated InstancedMesh Pools
+  const MAX_PINES = 440;
+  const MAX_ROUNDS = 340;
+  const MAX_PALMS = 160;
+  const MAX_COTTAGES = 48;
   const MAX_LANDMARKS = 18;
-  const MAX_FLOWERS = 520;
-  const MAX_STONES = 160;
+  const MAX_PAGODAS = 12;
+  const MAX_LANTERNS = 72;
+  const MAX_BRIDGES = 12;
+  const MAX_BOATS = 36;
+  const MAX_LILIES = 140;
+  const MAX_PIERS = 24;
+  const MAX_BUOYS = 32;
+  const MAX_UMBRELLAS = 48;
+  const MAX_MUSHROOMS = 84;
+  const MAX_MONOLITHS = 14;
+  const MAX_OBSERVATORIES = 12;
+  const MAX_FLOWERS = 500;
+  const MAX_STONES = 150;
 
   const pineTrunks = makeInstanced(pineTrunkGeo, trunkMat, MAX_PINES);
   const pineFoliage = makeInstanced(pineFoliageGeo, foliageMat, MAX_PINES, true);
 
   const roundTrunks = makeInstanced(roundTrunkGeo, trunkMat, MAX_ROUNDS);
   const roundCrowns = makeInstanced(roundCrownGeo, foliageMat, MAX_ROUNDS, true);
+
+  const palmTrunks = makeInstanced(palmTrunkGeo, trunkMat, MAX_PALMS);
+  const palmCrowns = makeInstanced(palmCrownGeo, foliageMat, MAX_PALMS, true);
 
   const cottageWalls = makeInstanced(cottageWallGeo, wallMat, MAX_COTTAGES, true);
   const cottageRoofs = makeInstanced(cottageRoofGeo, roofMat, MAX_COTTAGES, true);
@@ -756,20 +728,54 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
   const millBlades = makeInstanced(millBladesGeo, sailMat, MAX_LANDMARKS);
 
   const toriiGates = makeInstanced(toriiGeo, toriiMat, MAX_LANDMARKS);
+  const pagodaBodies = makeInstanced(pagodaBodyGeo, wallMat, MAX_PAGODAS, true);
+  const pagodaRoofs = makeInstanced(pagodaRoofGeo, roofMat, MAX_PAGODAS, true);
+  const pagodaGlows = makeInstanced(pagodaGlowGeo, windowMat, MAX_PAGODAS);
+  const lanternBodies = makeInstanced(lanternBodyGeo, stoneMat, MAX_LANTERNS);
+  const lanternCores = makeInstanced(lanternCoreGeo, windowMat, MAX_LANTERNS);
 
   const lhTowers = makeInstanced(lhTowerGeo, wallMat, MAX_LANDMARKS, true);
   const lhAccents = makeInstanced(lhAccentGeo, lighthouseStripeMat, MAX_LANDMARKS);
   const lhBeacons = makeInstanced(lhBeaconGeo, beaconMat, MAX_LANDMARKS);
+  const lhBeams = makeInstanced(lhBeamGeo, lighthouseBeamMat, MAX_LANDMARKS, false, 1);
 
   const crystalSpires = makeInstanced(crystalGeo, crystalMat, MAX_LANDMARKS * 2, true);
+  const monolithArches = makeInstanced(monolithArchGeo, darkStoneMat, MAX_MONOLITHS);
+  const monolithRings = makeInstanced(monolithRingGeo, crystalMat, MAX_MONOLITHS, true);
+  const obsBases = makeInstanced(obsBaseGeo, darkStoneMat, MAX_OBSERVATORIES);
+  const obsDomes = makeInstanced(obsDomeGeo, domeBrassMat, MAX_OBSERVATORIES);
+  const obsGlows = makeInstanced(obsGlowGeo, beaconMat, MAX_OBSERVATORIES);
 
+  // Water & coastal models
+  const bridgeDecks = makeInstanced(bridgeDeckGeo, woodMat, MAX_BRIDGES);
+  const bridgeAccents = makeInstanced(bridgeAccentGeo, beaconMat, MAX_BRIDGES);
+  const boatHulls = makeInstanced(boatHullGeo, boatHullMat, MAX_BOATS);
+  const boatSails = makeInstanced(boatSailGeo, sailMat, MAX_BOATS, true);
+  const lilyPads = makeInstanced(lilyPadGeo, lilyMat, MAX_LILIES);
+  const lotusBlooms = makeInstanced(lotusGeo, foliageMat, MAX_LILIES, true);
+  const piers = makeInstanced(pierGeo, woodMat, MAX_PIERS);
+  const buoyBodies = makeInstanced(buoyBodyGeo, roofMat, MAX_BUOYS, true);
+  const buoyBeacons = makeInstanced(buoyBeaconGeo, beaconMat, MAX_BUOYS);
+
+  // Beach, glade & natural details
+  const umbrellaPoles = makeInstanced(umbrellaPoleGeo, trunkMat, MAX_UMBRELLAS);
+  const umbrellaCanopies = makeInstanced(umbrellaCanopyGeo, roofMat, MAX_UMBRELLAS, true);
+  const mushroomStems = makeInstanced(mushroomStemGeo, creamStemMat, MAX_MUSHROOMS);
+  const mushroomCaps = makeInstanced(mushroomCapGeo, roofMat, MAX_MUSHROOMS, true);
   const flowers = makeInstanced(flowerGeo, flowerMat, MAX_FLOWERS, true);
-  const stones = makeInstanced(stoneGeo, stoneMat, MAX_STONES);
+  const stones = makeInstanced(rockClusterGeo, stoneMat, MAX_STONES);
 
+  // Live animated & interactive landmark registries
   const activeWindmills = [];
+  const activeLighthouses = [];
+  const activeBoats = [];
+  const activeBuoys = [];
+  const activeMonolithRings = [];
   const activeTreeTops = [];
+  const activeThreadGates = []; // Arched bridges, Torii gates & Starlight rune arches!
+  const activeCloseCallTargets = []; // Windmills, Lighthouses, Pagodas, Observatories!
 
-  // Deterministic per-chunk prop cache (crossing a chunk border only computes 3 new chunks instead of all 9!)
+  // Deterministic per-chunk prop cache
   const chunkPropCache = new Map();
   let cachedBiomeKey = null;
 
@@ -784,6 +790,8 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     const pinesCols = [];
     const roundsMats = [];
     const roundsCols = [];
+    const palmsMats = [];
+    const palmsCols = [];
     const treeTops = [];
     const cottageMats = [];
     const cottageWallCols = [];
@@ -791,12 +799,34 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     const millMats = [];
     const millInfos = [];
     const toriiMats = [];
+    const pagodaMats = [];
+    const pagodaWallCols = [];
+    const pagodaRoofCols = [];
+    const lanternMats = [];
     const lhMats = [];
+    const lhInfos = [];
     const crystalMats = [];
     const crystalCols = [];
+    const monolithMats = [];
+    const monolithRingInfos = [];
+    const obsMats = [];
+    const bridgeMats = [];
+    const boatInfos = [];
+    const boatSailCols = [];
+    const lilyMats = [];
+    const lotusCols = [];
+    const pierMats = [];
+    const buoyInfos = [];
+    const buoyCols = [];
+    const umbrellaMats = [];
+    const umbrellaCols = [];
+    const mushroomMats = [];
+    const mushroomCols = [];
     const flowerMats = [];
     const flowerCols = [];
     const stoneMats = [];
+    const threadGates = [];
+    const closeCallTargets = [];
 
     const pushMat = (arr, m) => {
       const e = m.elements;
@@ -806,8 +836,51 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       arr.push(c.r, c.g, c.b);
     };
 
-    // Trees (biome-colored pines & round blossom/candy crowns)
-    const treeAttempts = 105;
+    // ------------------------------------------------------------------------
+    // A. Arched Wooden River Bridges (Cobalt & Sakura river corridors!)
+    // ------------------------------------------------------------------------
+    const bridgePositions = [];
+    const bridgeSampleZ = baseZ + (0.28 + hash2D(cx, cz, 311) * 0.44) * CHUNK_SIZE;
+    const rcBridge = getRiverCenterX(bridgeSampleZ);
+    if (rcBridge >= baseX + 24 && rcBridge <= baseX + CHUNK_SIZE - 24) {
+      sampleBiomeWeights(rcBridge, bridgeSampleZ, _bw);
+      if (
+        (_bw.dominant === 'cobalt' || _bw.dominant === 'sakura') &&
+        hash2D(cx * 13, cz * 29, 312) < 0.72
+      ) {
+        const halfW = getRiverHalfWidth(bridgeSampleZ);
+        const rcPrev = getRiverCenterX(bridgeSampleZ + 10);
+        const rcNext = getRiverCenterX(bridgeSampleZ - 10);
+        // River flows roughly -Z; bridge local X spans across river perpendicular to flow
+        const riverAngle = Math.atan2(rcNext - rcPrev, -20);
+        const spanScale = (halfW * 1.48) / 18.0;
+        const heightScale = 1.0 + Math.max(0, spanScale - 1.0) * 0.25;
+
+        _pos.set(rcBridge, WATER_LEVEL, bridgeSampleZ);
+        _euler.set(0, riverAngle, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(spanScale, heightScale, 1.05);
+        _mat.compose(_pos, _quat, _scale);
+        pushMat(bridgeMats, _mat);
+        bridgePositions.push({ x: rcBridge, z: bridgeSampleZ });
+
+        // Register fly-under arch trigger!
+        threadGates.push({
+          id: `bridge,${cx},${cz}`,
+          kind: 'bridge',
+          x: rcBridge,
+          y: WATER_LEVEL + 5.2 * heightScale,
+          z: bridgeSampleZ,
+          radius: 9.2,
+          maxY: WATER_LEVEL + 10.6 * heightScale,
+        });
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // B. Trees (Pines, Round Crowns & Mint Tropical Curved Palms!)
+    // ------------------------------------------------------------------------
+    const treeAttempts = 104;
     for (let i = 0; i < treeAttempts; i++) {
       const rx = hash2D(cx * 97 + i, cz * 53 + i, 1);
       const rz = hash2D(cx * 53 + i, cz * 97 + i, 2);
@@ -815,7 +888,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       const wz = baseZ + rz * CHUNK_SIZE;
       const wy = getTerrainHeight(wx, wz);
 
-      if (wy < WATER_LEVEL + 1.4 || wy > 31.0) continue;
+      if (wy < WATER_LEVEL + 1.0 || wy > 31.0) continue;
 
       const distRiver = Math.abs(wx - getRiverCenterX(wz));
       if (distRiver < getRiverHalfWidth(wz) + 5.0) continue;
@@ -823,16 +896,33 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       getTerrainNormal(wx, wz, _normal);
       if (_normal.y < 0.82) continue;
 
-      const grove = Math.sin(wx * 0.032) * Math.cos(wz * 0.029);
-      if (grove < -0.25 && hash2D(cx, cz, i + 77) > 0.28) continue;
-
       sampleBiomeWeights(wx, wz, _bw);
       const pal = BIOME_TREE_PALETTES[_bw.dominant];
+
+      // Coastal curved palm trees along sandy Mint Archipelago beaches!
+      if (_bw.dominant === 'mint' && wy < WATER_LEVEL + 6.5 && hash2D(cx + i, cz - i, 14) < 0.62) {
+        const yaw = hash2D(cx + i, cz + i, 15) * Math.PI * 2;
+        const s = 0.88 + hash2D(cx - i, cz, 16) * 0.52;
+        _pos.set(wx, wy - 0.3, wz);
+        _euler.set(0, yaw, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(s, s, s);
+        _mat.compose(_pos, _quat, _scale);
+        const pCol = PALM_COLORS[Math.floor(hash2D(cx + i, cz + i, 17) * PALM_COLORS.length)];
+        pushMat(palmsMats, _mat);
+        pushCol(palmsCols, pCol);
+        treeTops.push({ x: wx + Math.cos(yaw) * 1.8 * s, y: wy + 7.2 * s, z: wz - Math.sin(yaw) * 1.8 * s, r: 3.1 * s, color: pCol });
+        continue;
+      }
+
+      if (wy < WATER_LEVEL + 1.4) continue;
+      const grove = Math.sin(wx * 0.032) * Math.cos(wz * 0.029);
+      if (grove < -0.25 && hash2D(cx, cz, i + 77) > 0.28) continue;
 
       const yaw = hash2D(cx + i, cz - i, 3) * Math.PI * 2;
       const s = 0.82 + hash2D(cx - i, cz + i, 4) * 0.68;
 
-      const pineChance = _bw.dominant === 'sakura' ? 0.25 : _bw.dominant === 'mint' ? 0.32 : 0.56;
+      const pineChance = _bw.dominant === 'sakura' ? 0.24 : _bw.dominant === 'mint' ? 0.30 : 0.56;
       const isPine = hash2D(cx + i * 3, cz + i, 5) < pineChance;
 
       _pos.set(wx, wy - 0.35, wz);
@@ -854,7 +944,9 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       }
     }
 
-    // Colorful pop cottages
+    // ------------------------------------------------------------------------
+    // C. Detailed Colorful Pop Cottages (with Chimneys & Porches)
+    // ------------------------------------------------------------------------
     for (let i = 0; i < 9; i++) {
       const rx = hash2D(cx * 31 + i, cz * 71 + i, 21);
       const rz = hash2D(cx * 71 + i, cz * 31 + i, 22);
@@ -864,7 +956,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       if (wy < WATER_LEVEL + 2.2 || wy > 20.0) continue;
 
       const distRiver = Math.abs(wx - getRiverCenterX(wz));
-      if (distRiver < getRiverHalfWidth(wz) + 9.0) continue;
+      if (distRiver < getRiverHalfWidth(wz) + 10.0) continue;
 
       getTerrainNormal(wx, wz, _normal);
       if (_normal.y < 0.92) continue;
@@ -873,7 +965,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       const pal = BIOME_TREE_PALETTES[_bw.dominant];
 
       const yaw = hash2D(cx + i, cz + i, 23) * Math.PI * 2;
-      const s = 0.9 + hash2D(cx - i, cz, 24) * 0.32;
+      const s = 0.9 + hash2D(cx - i, cz, 24) * 0.34;
 
       _pos.set(wx, wy - 0.3, wz);
       _euler.set(0, yaw, 0);
@@ -886,8 +978,17 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       pushCol(cottageRoofCols, pal.roofs[Math.floor(hash2D(cx, cz + i, 26) * pal.roofs.length)]);
     }
 
-    // Biome-Signature Hero Landmarks (1-2 per chunk!)
-    for (let i = 0; i < 5; i++) {
+    // ------------------------------------------------------------------------
+    // D. Biome-Signature Hero Landmarks (Windmills, Pagodas, Torii, Lighthouses,
+    //    Crystal Spires, Floating Rune Monolith Arches, Star Observatories!)
+    // ------------------------------------------------------------------------
+    let placedWindmill = false;
+    let placedPagoda = false;
+    let placedLighthouse = false;
+    let placedObs = false;
+    let placedMonolith = false;
+
+    for (let i = 0; i < 8; i++) {
       const rx = hash2D(cx * 17 + i, cz * 43 + i, 41);
       const rz = hash2D(cx * 43 + i, cz * 17 + i, 42);
       const wx = baseX + 22 + rx * (CHUNK_SIZE - 44);
@@ -897,13 +998,13 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       sampleBiomeWeights(wx, wz, _bw);
       const dom = _bw.dominant;
 
-      if (dom === 'cobalt') {
-        if (wy < 10.5 || wy > 32.0) continue;
+      if (dom === 'cobalt' && !placedWindmill) {
+        if (wy < 10.0 || wy > 32.0) continue;
         getTerrainNormal(wx, wz, _normal);
-        if (_normal.y < 0.9) continue;
+        if (_normal.y < 0.89) continue;
 
         const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
-        const s = 1.0 + hash2D(cx, cz + i, 44) * 0.22;
+        const s = 1.0 + hash2D(cx, cz + i, 44) * 0.25;
         _pos.set(wx, wy - 0.4, wz);
         _euler.set(0, yaw, 0);
         _quat.setFromEuler(_euler);
@@ -920,28 +1021,63 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
           phase: hash2D(cx + i, cz - i, 45) * Math.PI * 2,
           speed: 0.8 + hash2D(cx, cz, 46 + i) * 0.5,
         });
-        break;
+        closeCallTargets.push({
+          id: `mill,${cx},${cz}`,
+          x: wx,
+          y: wy + 8.5 * s,
+          z: wz,
+          radius: 13.5 * s,
+        });
+        placedWindmill = true;
       } else if (dom === 'sakura') {
         if (wy < 5.0 || wy > 30.0) continue;
         getTerrainNormal(wx, wz, _normal);
         if (_normal.y < 0.88) continue;
 
         const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
-        const s = 0.95 + hash2D(cx, cz + i, 44) * 0.35;
-        _pos.set(wx, wy - 0.5, wz);
-        _euler.set(0, yaw, 0);
-        _quat.setFromEuler(_euler);
-        _scale.set(s, s, s);
-        _mat.compose(_pos, _quat, _scale);
-
-        pushMat(toriiMats, _mat);
-      } else if (dom === 'mint') {
+        if (!placedPagoda && wy > 11.5 && _normal.y > 0.91) {
+          const s = 0.95 + hash2D(cx, cz + i, 49) * 0.25;
+          _pos.set(wx, wy - 0.5, wz);
+          _euler.set(0, yaw, 0);
+          _quat.setFromEuler(_euler);
+          _scale.set(s, s, s);
+          _mat.compose(_pos, _quat, _scale);
+          pushMat(pagodaMats, _mat);
+          pushCol(pagodaWallCols, BIOME_TREE_PALETTES.sakura.walls[0]);
+          pushCol(pagodaRoofCols, BIOME_TREE_PALETTES.sakura.roofs[i % 2]);
+          closeCallTargets.push({
+            id: `pagoda,${cx},${cz}`,
+            x: wx,
+            y: wy + 9.0 * s,
+            z: wz,
+            radius: 14.0 * s,
+          });
+          placedPagoda = true;
+        } else if (toriiMats.length < 32) {
+          const s = 1.0 + hash2D(cx, cz + i, 44) * 0.35;
+          _pos.set(wx, wy - 0.5, wz);
+          _euler.set(0, yaw, 0);
+          _quat.setFromEuler(_euler);
+          _scale.set(s, s, s);
+          _mat.compose(_pos, _quat, _scale);
+          pushMat(toriiMats, _mat);
+          threadGates.push({
+            id: `torii,${cx},${cz},${i}`,
+            kind: 'torii',
+            x: wx,
+            y: wy + 5.6 * s,
+            z: wz,
+            radius: 5.5 * s,
+            maxY: wy + 10.6 * s,
+          });
+        }
+      } else if (dom === 'mint' && !placedLighthouse) {
         if (wy < 2.0 || wy > 22.0) continue;
         getTerrainNormal(wx, wz, _normal);
         if (_normal.y < 0.88) continue;
 
         const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
-        const s = 0.95 + hash2D(cx, cz + i, 44) * 0.25;
+        const s = 0.98 + hash2D(cx, cz + i, 44) * 0.26;
         _pos.set(wx, wy - 0.4, wz);
         _euler.set(0, yaw, 0);
         _quat.setFromEuler(_euler);
@@ -949,28 +1085,269 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
         _mat.compose(_pos, _quat, _scale);
 
         pushMat(lhMats, _mat);
-        break;
+        lhInfos.push({
+          x: wx,
+          y: wy + 12.6 * s,
+          z: wz,
+          scale: s,
+          phase: hash2D(cx + i, cz, 52) * Math.PI * 2,
+          speed: 0.65 + hash2D(cx, cz + i, 53) * 0.35,
+        });
+        closeCallTargets.push({
+          id: `lh,${cx},${cz}`,
+          x: wx,
+          y: wy + 11.5 * s,
+          z: wz,
+          radius: 13.5 * s,
+        });
+        placedLighthouse = true;
       } else if (dom === 'starlight') {
         if (wy < 2.5 || wy > 30.0) continue;
-
+        getTerrainNormal(wx, wz, _normal);
         const yaw = hash2D(cx + i, cz, 43) * Math.PI * 2;
-        const s = 0.85 + hash2D(cx, cz + i, 44) * 0.65;
-        _pos.set(wx, wy - 0.5, wz);
+
+        if (!placedObs && wy > 11.0 && _normal.y > 0.9) {
+          const s = 0.95 + hash2D(cx, cz + i, 54) * 0.28;
+          _pos.set(wx, wy - 0.5, wz);
+          _euler.set(0, yaw, 0);
+          _quat.setFromEuler(_euler);
+          _scale.set(s, s, s);
+          _mat.compose(_pos, _quat, _scale);
+          pushMat(obsMats, _mat);
+          closeCallTargets.push({
+            id: `obs,${cx},${cz}`,
+            x: wx,
+            y: wy + 8.5 * s,
+            z: wz,
+            radius: 13.5 * s,
+          });
+          placedObs = true;
+        } else if (!placedMonolith && _normal.y > 0.86) {
+          const s = 1.0 + hash2D(cx + i, cz, 55) * 0.26;
+          _pos.set(wx, wy - 0.5, wz);
+          _euler.set(0, yaw, 0);
+          _quat.setFromEuler(_euler);
+          _scale.set(s, s, s);
+          _mat.compose(_pos, _quat, _scale);
+          pushMat(monolithMats, _mat);
+          const rCol = CRYSTAL_COLORS[Math.floor(hash2D(cx, cz + i, 56) * CRYSTAL_COLORS.length)];
+          monolithRingInfos.push({
+            x: wx,
+            y: wy + 9.4 * s,
+            z: wz,
+            yaw,
+            scale: s,
+            phase: hash2D(cx + i, cz - i, 57) * Math.PI * 2,
+            color: rCol,
+          });
+          threadGates.push({
+            id: `monolith,${cx},${cz}`,
+            kind: 'monolith',
+            x: wx,
+            y: wy + 9.4 * s,
+            z: wz,
+            radius: 6.2 * s,
+            maxY: wy + 15.0 * s,
+          });
+          placedMonolith = true;
+        } else {
+          const s = 0.85 + hash2D(cx, cz + i, 44) * 0.65;
+          _pos.set(wx, wy - 0.5, wz);
+          _euler.set(0, yaw, 0);
+          _quat.setFromEuler(_euler);
+          _scale.set(s, s, s);
+          _mat.compose(_pos, _quat, _scale);
+          pushMat(crystalMats, _mat);
+          pushCol(
+            crystalCols,
+            CRYSTAL_COLORS[Math.floor(hash2D(cx + i, cz - i, 48) * CRYSTAL_COLORS.length)]
+          );
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // E. Sakura Stone Lanterns (Tōrō) & Giant Toadstool Mushrooms
+    // ------------------------------------------------------------------------
+    for (let i = 0; i < 16; i++) {
+      const rx = hash2D(cx * 37 + i, cz * 59 + i, 71);
+      const rz = hash2D(cx * 59 + i, cz * 37 + i, 72);
+      const wx = baseX + 12 + rx * (CHUNK_SIZE - 24);
+      const wz = baseZ + 12 + rz * (CHUNK_SIZE - 24);
+      const wy = getTerrainHeight(wx, wz);
+      if (wy < WATER_LEVEL + 1.5 || wy > 25.0) continue;
+
+      getTerrainNormal(wx, wz, _normal);
+      if (_normal.y < 0.9) continue;
+
+      sampleBiomeWeights(wx, wz, _bw);
+      const dom = _bw.dominant;
+      const yaw = hash2D(cx + i, cz + i, 73) * Math.PI * 2;
+
+      if (dom === 'sakura' && i < 10) {
+        const s = 0.85 + hash2D(cx - i, cz, 74) * 0.4;
+        _pos.set(wx, wy - 0.15, wz);
         _euler.set(0, yaw, 0);
         _quat.setFromEuler(_euler);
         _scale.set(s, s, s);
         _mat.compose(_pos, _quat, _scale);
-
-        pushMat(crystalMats, _mat);
+        pushMat(lanternMats, _mat);
+      } else if ((dom === 'cobalt' || dom === 'starlight' || dom === 'sakura') && i >= 6) {
+        const pal = BIOME_TREE_PALETTES[dom];
+        const s = 0.72 + hash2D(cx + i, cz - i, 75) * 0.65;
+        _pos.set(wx, wy - 0.1, wz);
+        _euler.set(0, yaw, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(s, s, s);
+        _mat.compose(_pos, _quat, _scale);
+        pushMat(mushroomMats, _mat);
         pushCol(
-          crystalCols,
-          CRYSTAL_COLORS[Math.floor(hash2D(cx + i, cz - i, 48) * CRYSTAL_COLORS.length)]
+          mushroomCols,
+          pal.mushrooms[Math.floor(hash2D(cx + i, cz, 76) * pal.mushrooms.length)]
         );
       }
     }
 
-    // Biome-tinted wildflowers
-    for (let i = 0; i < 52; i++) {
+    // ------------------------------------------------------------------------
+    // F. Origami Paper Sailboats, Floating Lily Pads, Wooden Piers, Buoys & Beach Parasols!
+    // ------------------------------------------------------------------------
+    // 1) Origami Paper Sailboats bobbing & gliding in rivers and Mint lagoons
+    for (let i = 0; i < 10; i++) {
+      const rx = hash2D(cx * 41 + i, cz * 67 + i, 91);
+      const rz = hash2D(cx * 67 + i, cz * 41 + i, 92);
+      const wz = baseZ + 14 + rz * (CHUNK_SIZE - 28);
+      sampleBiomeWeights(baseX + rx * CHUNK_SIZE, wz, _bw);
+
+      // In Cobalt/Sakura/Starlight, bias boats toward the river; in Mint, scatter across lagoons!
+      let wx;
+      if (_bw.dominant === 'mint') {
+        wx = baseX + 14 + rx * (CHUNK_SIZE - 28);
+      } else {
+        if (i >= 4) continue;
+        wx = getRiverCenterX(wz) + (rx - 0.5) * getRiverHalfWidth(wz) * 1.1;
+        if (wx < baseX + 8 || wx > baseX + CHUNK_SIZE - 8) continue;
+      }
+
+      const wy = getTerrainHeight(wx, wz);
+      if (wy > WATER_LEVEL - 1.45) continue;
+
+      // Keep clear of bridges
+      let nearBridge = false;
+      for (let b = 0; b < bridgePositions.length; b++) {
+        if (Math.hypot(wx - bridgePositions[b].x, wz - bridgePositions[b].z) < 22) {
+          nearBridge = true;
+          break;
+        }
+      }
+      if (nearBridge) continue;
+
+      const pal = BIOME_TREE_PALETTES[_bw.dominant];
+      const yaw = hash2D(cx + i, cz - i, 93) * Math.PI * 2;
+      const s = 0.85 + hash2D(cx - i, cz, 94) * 0.45;
+      boatInfos.push({
+        x: wx,
+        z: wz,
+        yaw,
+        scale: s,
+        phase: hash2D(cx + i, cz + i, 95) * Math.PI * 2,
+      });
+      pushCol(boatSailCols, pal.sails[Math.floor(hash2D(cx, cz + i, 96) * pal.sails.length)]);
+    }
+
+    // 2) Floating Giant Lily Pads & Lotus Blooms along calm shallow coves
+    for (let i = 0; i < 24; i++) {
+      const rx = hash2D(cx * 29 + i, cz * 73 + i, 111);
+      const rz = hash2D(cx * 73 + i, cz * 29 + i, 112);
+      const wz = baseZ + 8 + rz * (CHUNK_SIZE - 16);
+      const side = hash2D(cx + i, cz, 113) > 0.5 ? 1 : -1;
+      const wx =
+        _bw.dominant === 'mint'
+          ? baseX + 8 + rx * (CHUNK_SIZE - 16)
+          : getRiverCenterX(wz) + side * getRiverHalfWidth(wz) * (0.58 + rx * 0.35);
+
+      if (wx < baseX + 6 || wx > baseX + CHUNK_SIZE - 6) continue;
+      const wy = getTerrainHeight(wx, wz);
+      if (wy > WATER_LEVEL - 0.35 || wy < WATER_LEVEL - 3.2) continue;
+
+      const yaw = hash2D(cx + i, cz - i, 114) * Math.PI * 2;
+      const s = 0.72 + hash2D(cx - i, cz + i, 115) * 0.65;
+      _pos.set(wx, WATER_LEVEL + 0.04, wz);
+      _euler.set(0, yaw, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(s, 1.0, s);
+      _mat.compose(_pos, _quat, _scale);
+      pushMat(lilyMats, _mat);
+      pushCol(lotusCols, LOTUS_COLORS[Math.floor(hash2D(cx + i, cz + i, 116) * LOTUS_COLORS.length)]);
+    }
+
+    // 3) Wooden Jetties / Piers & Striped Channel Buoys
+    for (let i = 0; i < 8; i++) {
+      const rx = hash2D(cx * 53 + i, cz * 31 + i, 121);
+      const rz = hash2D(cx * 31 + i, cz * 53 + i, 122);
+      const wx = baseX + 14 + rx * (CHUNK_SIZE - 28);
+      const wz = baseZ + 14 + rz * (CHUNK_SIZE - 28);
+      const wy = getTerrainHeight(wx, wz);
+
+      // Piers anchor right on gentle beaches facing downhill into deeper water
+      if (wy >= WATER_LEVEL + 0.05 && wy <= WATER_LEVEL + 1.1 && pierMats.length < 32) {
+        getTerrainNormal(wx, wz, _normal);
+        const slopeLen = Math.hypot(_normal.x, _normal.z);
+        if (slopeLen > 0.06 && _normal.y > 0.85) {
+          // Point pier outward into water along downhill horizontal normal (+x, +z)
+          const yaw = Math.atan2(_normal.x, _normal.z);
+          const tipX = wx + Math.sin(yaw) * 8.5;
+          const tipZ = wz + Math.cos(yaw) * 8.5;
+          if (getTerrainHeight(tipX, tipZ) < WATER_LEVEL - 0.7) {
+            _pos.set(wx, WATER_LEVEL + 0.05, wz);
+            _euler.set(0, yaw, 0);
+            _quat.setFromEuler(_euler);
+            _scale.set(1.0, 1.0, 1.0);
+            _mat.compose(_pos, _quat, _scale);
+            pushMat(pierMats, _mat);
+          }
+        }
+      } else if (wy < WATER_LEVEL - 2.2 && buoyInfos.length < 4) {
+        // Bobbing channel buoys in deep water
+        buoyInfos.push({
+          x: wx,
+          z: wz,
+          phase: hash2D(cx + i, cz - i, 124) * Math.PI * 2,
+        });
+        pushCol(buoyCols, i % 2 === 0 ? UMBRELLA_COLORS[3] : UMBRELLA_COLORS[1]);
+      }
+    }
+
+    // 4) Striped Beach Umbrellas / Parasols on sandy Mint beaches
+    for (let i = 0; i < 12; i++) {
+      const rx = hash2D(cx * 47 + i, cz * 23 + i, 131);
+      const rz = hash2D(cx * 23 + i, cz * 47 + i, 132);
+      const wx = baseX + 14 + rx * (CHUNK_SIZE - 28);
+      const wz = baseZ + 14 + rz * (CHUNK_SIZE - 28);
+      const wy = getTerrainHeight(wx, wz);
+      if (wy < WATER_LEVEL + 0.45 || wy > WATER_LEVEL + 2.5) continue;
+
+      sampleBiomeWeights(wx, wz, _bw);
+      if (_bw.dominant !== 'mint' && _bw.dominant !== 'cobalt') continue;
+      if (_bw.dominant === 'cobalt' && i >= 3) continue;
+
+      getTerrainNormal(wx, wz, _normal);
+      if (_normal.y < 0.92) continue;
+
+      const yaw = hash2D(cx + i, cz + i, 133) * Math.PI * 2;
+      const s = 0.88 + hash2D(cx - i, cz, 134) * 0.34;
+      _pos.set(wx, wy - 0.1, wz);
+      _euler.set(0, yaw, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(s, s, s);
+      _mat.compose(_pos, _quat, _scale);
+      pushMat(umbrellaMats, _mat);
+      pushCol(umbrellaCols, UMBRELLA_COLORS[Math.floor(hash2D(cx + i, cz, 135) * UMBRELLA_COLORS.length)]);
+    }
+
+    // ------------------------------------------------------------------------
+    // G. Biome-Tinted Wildflowers & Layered Rock Cairns
+    // ------------------------------------------------------------------------
+    for (let i = 0; i < 50; i++) {
       const rx = hash2D(cx * 61 + i, cz * 29 + i, 61);
       const rz = hash2D(cx * 29 + i, cz * 61 + i, 62);
       const wx = baseX + rx * CHUNK_SIZE;
@@ -992,7 +1369,6 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       pushCol(flowerCols, pal.flowers[Math.floor(hash2D(cx + i, cz + i, 65) * pal.flowers.length)]);
     }
 
-    // Smooth shoreline stones
     for (let i = 0; i < 18; i++) {
       const rz = hash2D(cx * 19 + i, cz * 83 + i, 81);
       const wz = baseZ + rz * CHUNK_SIZE;
@@ -1001,13 +1377,13 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       const wx = getRiverCenterX(wz) + side * offset;
       if (wx < baseX || wx > baseX + CHUNK_SIZE) continue;
       const wy = getTerrainHeight(wx, wz);
-      if (wy < WATER_LEVEL - 0.5 || wy > WATER_LEVEL + 2.4) continue;
+      if (wy < WATER_LEVEL - 0.4 || wy > WATER_LEVEL + 2.6) continue;
 
-      const s = 0.65 + hash2D(cx + i, cz - i, 84) * 1.1;
-      _pos.set(wx, wy - 0.15, wz);
+      const s = 0.65 + hash2D(cx + i, cz - i, 84) * 1.15;
+      _pos.set(wx, wy - 0.2, wz);
       _euler.set(0, hash2D(cx, cz, 85 + i) * Math.PI * 2, 0);
       _quat.setFromEuler(_euler);
-      _scale.set(s, s * 0.75, s);
+      _scale.set(s, s * 0.82, s);
       _mat.compose(_pos, _quat, _scale);
       pushMat(stoneMats, _mat);
     }
@@ -1021,6 +1397,9 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       roundsMats: new Float32Array(roundsMats),
       roundsCols: new Float32Array(roundsCols),
       roundsCount: roundsMats.length / 16,
+      palmsMats: new Float32Array(palmsMats),
+      palmsCols: new Float32Array(palmsCols),
+      palmsCount: palmsMats.length / 16,
       treeTops,
       cottageMats: new Float32Array(cottageMats),
       cottageWallCols: new Float32Array(cottageWallCols),
@@ -1031,16 +1410,47 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       millCount: millMats.length / 16,
       toriiMats: new Float32Array(toriiMats),
       toriiCount: toriiMats.length / 16,
+      pagodaMats: new Float32Array(pagodaMats),
+      pagodaWallCols: new Float32Array(pagodaWallCols),
+      pagodaRoofCols: new Float32Array(pagodaRoofCols),
+      pagodaCount: pagodaMats.length / 16,
+      lanternMats: new Float32Array(lanternMats),
+      lanternCount: lanternMats.length / 16,
       lhMats: new Float32Array(lhMats),
+      lhInfos,
       lhCount: lhMats.length / 16,
       crystalMats: new Float32Array(crystalMats),
       crystalCols: new Float32Array(crystalCols),
       crystalCount: crystalMats.length / 16,
+      monolithMats: new Float32Array(monolithMats),
+      monolithRingInfos,
+      monolithCount: monolithMats.length / 16,
+      obsMats: new Float32Array(obsMats),
+      obsCount: obsMats.length / 16,
+      bridgeMats: new Float32Array(bridgeMats),
+      bridgeCount: bridgeMats.length / 16,
+      boatInfos,
+      boatSailCols: new Float32Array(boatSailCols),
+      lilyMats: new Float32Array(lilyMats),
+      lotusCols: new Float32Array(lotusCols),
+      lilyCount: lilyMats.length / 16,
+      pierMats: new Float32Array(pierMats),
+      pierCount: pierMats.length / 16,
+      buoyInfos,
+      buoyCols: new Float32Array(buoyCols),
+      umbrellaMats: new Float32Array(umbrellaMats),
+      umbrellaCols: new Float32Array(umbrellaCols),
+      umbrellaCount: umbrellaMats.length / 16,
+      mushroomMats: new Float32Array(mushroomMats),
+      mushroomCols: new Float32Array(mushroomCols),
+      mushroomCount: mushroomMats.length / 16,
       flowerMats: new Float32Array(flowerMats),
       flowerCols: new Float32Array(flowerCols),
       flowerCount: flowerMats.length / 16,
       stoneMats: new Float32Array(stoneMats),
       stoneCount: stoneMats.length / 16,
+      threadGates,
+      closeCallTargets,
     };
   }
 
@@ -1053,16 +1463,34 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
 
     let pineIdx = 0;
     let roundIdx = 0;
+    let palmIdx = 0;
     let cottageIdx = 0;
     let millIdx = 0;
     let toriiIdx = 0;
+    let pagodaIdx = 0;
+    let lanternIdx = 0;
     let lhIdx = 0;
     let crystalIdx = 0;
+    let monolithIdx = 0;
+    let obsIdx = 0;
+    let bridgeIdx = 0;
+    let boatIdx = 0;
+    let lilyIdx = 0;
+    let pierIdx = 0;
+    let buoyIdx = 0;
+    let umbrellaIdx = 0;
+    let mushroomIdx = 0;
     let flowerIdx = 0;
     let stoneIdx = 0;
 
     activeWindmills.length = 0;
+    activeLighthouses.length = 0;
+    activeBoats.length = 0;
+    activeBuoys.length = 0;
+    activeMonolithRings.length = 0;
     activeTreeTops.length = 0;
+    activeThreadGates.length = 0;
+    activeCloseCallTargets.length = 0;
 
     const copyMats = (im, src, srcCount, dstStart, maxCount) => {
       const n = Math.min(srcCount, maxCount - dstStart);
@@ -1110,9 +1538,16 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
           roundIdx += rn;
         }
 
-        for (let i = 0; i < cp.treeTops.length; i++) {
-          activeTreeTops.push(cp.treeTops[i]);
+        const pan = copyMats(palmTrunks, cp.palmsMats, cp.palmsCount, palmIdx, MAX_PALMS);
+        if (pan > 0) {
+          copyMats(palmCrowns, cp.palmsMats, pan, palmIdx, MAX_PALMS);
+          copyCols(palmCrowns, cp.palmsCols, pan, palmIdx);
+          palmIdx += pan;
         }
+
+        for (let i = 0; i < cp.treeTops.length; i++) activeTreeTops.push(cp.treeTops[i]);
+        for (let i = 0; i < cp.threadGates.length; i++) activeThreadGates.push(cp.threadGates[i]);
+        for (let i = 0; i < cp.closeCallTargets.length; i++) activeCloseCallTargets.push(cp.closeCallTargets[i]);
 
         const cn = copyMats(cottageWalls, cp.cottageMats, cp.cottageCount, cottageIdx, MAX_COTTAGES);
         if (cn > 0) {
@@ -1129,23 +1564,27 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
           for (let i = 0; i < mn; i++) {
             millTowers.setColorAt(millIdx + i, millWallCol);
             millCaps.setColorAt(millIdx + i, millRoofCol);
-            const info = cp.millInfos[i];
-            activeWindmills.push({
-              index: millIdx + i,
-              x: info.x,
-              y: info.y,
-              z: info.z,
-              yaw: info.yaw,
-              scale: info.scale,
-              phase: info.phase,
-              speed: info.speed,
-            });
+            activeWindmills.push({ index: millIdx + i, ...cp.millInfos[i] });
           }
           millIdx += mn;
         }
 
-        const tn = copyMats(toriiGates, cp.toriiMats, cp.toriiCount, toriiIdx, MAX_LANDMARKS);
-        toriiIdx += tn;
+        toriiIdx += copyMats(toriiGates, cp.toriiMats, cp.toriiCount, toriiIdx, MAX_LANDMARKS);
+
+        const pgn = copyMats(pagodaBodies, cp.pagodaMats, cp.pagodaCount, pagodaIdx, MAX_PAGODAS);
+        if (pgn > 0) {
+          copyMats(pagodaRoofs, cp.pagodaMats, pgn, pagodaIdx, MAX_PAGODAS);
+          copyMats(pagodaGlows, cp.pagodaMats, pgn, pagodaIdx, MAX_PAGODAS);
+          copyCols(pagodaBodies, cp.pagodaWallCols, pgn, pagodaIdx);
+          copyCols(pagodaRoofs, cp.pagodaRoofCols, pgn, pagodaIdx);
+          pagodaIdx += pgn;
+        }
+
+        const ltn = copyMats(lanternBodies, cp.lanternMats, cp.lanternCount, lanternIdx, MAX_LANTERNS);
+        if (ltn > 0) {
+          copyMats(lanternCores, cp.lanternMats, ltn, lanternIdx, MAX_LANTERNS);
+          lanternIdx += ltn;
+        }
 
         const ln = copyMats(lhTowers, cp.lhMats, cp.lhCount, lhIdx, MAX_LANDMARKS);
         if (ln > 0) {
@@ -1153,20 +1592,79 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
           copyMats(lhBeacons, cp.lhMats, ln, lhIdx, MAX_LANDMARKS);
           for (let i = 0; i < ln; i++) {
             lhTowers.setColorAt(lhIdx + i, lhWallCol);
+            activeLighthouses.push({ index: lhIdx + i, ...cp.lhInfos[i] });
           }
           lhIdx += ln;
         }
 
-        const crn = copyMats(
-          crystalSpires,
-          cp.crystalMats,
-          cp.crystalCount,
-          crystalIdx,
-          MAX_LANDMARKS * 2
-        );
+        const crn = copyMats(crystalSpires, cp.crystalMats, cp.crystalCount, crystalIdx, MAX_LANDMARKS * 2);
         if (crn > 0) {
           copyCols(crystalSpires, cp.crystalCols, crn, crystalIdx);
           crystalIdx += crn;
+        }
+
+        const mon = copyMats(monolithArches, cp.monolithMats, cp.monolithCount, monolithIdx, MAX_MONOLITHS);
+        if (mon > 0) {
+          for (let i = 0; i < mon; i++) {
+            const info = cp.monolithRingInfos[i];
+            monolithRings.setColorAt(monolithIdx + i, info.color);
+            activeMonolithRings.push({ index: monolithIdx + i, ...info });
+          }
+          monolithIdx += mon;
+        }
+
+        const obn = copyMats(obsBases, cp.obsMats, cp.obsCount, obsIdx, MAX_OBSERVATORIES);
+        if (obn > 0) {
+          copyMats(obsDomes, cp.obsMats, obn, obsIdx, MAX_OBSERVATORIES);
+          copyMats(obsGlows, cp.obsMats, obn, obsIdx, MAX_OBSERVATORIES);
+          obsIdx += obn;
+        }
+
+        const brn = copyMats(bridgeDecks, cp.bridgeMats, cp.bridgeCount, bridgeIdx, MAX_BRIDGES);
+        if (brn > 0) {
+          copyMats(bridgeAccents, cp.bridgeMats, brn, bridgeIdx, MAX_BRIDGES);
+          bridgeIdx += brn;
+        }
+
+        const bCount = Math.min(cp.boatInfos.length, MAX_BOATS - boatIdx);
+        if (bCount > 0) {
+          copyCols(boatSails, cp.boatSailCols, bCount, boatIdx);
+          for (let i = 0; i < bCount; i++) {
+            activeBoats.push({ index: boatIdx + i, ...cp.boatInfos[i] });
+          }
+          boatIdx += bCount;
+        }
+
+        const lln = copyMats(lilyPads, cp.lilyMats, cp.lilyCount, lilyIdx, MAX_LILIES);
+        if (lln > 0) {
+          copyMats(lotusBlooms, cp.lilyMats, lln, lilyIdx, MAX_LILIES);
+          copyCols(lotusBlooms, cp.lotusCols, lln, lilyIdx);
+          lilyIdx += lln;
+        }
+
+        pierIdx += copyMats(piers, cp.pierMats, cp.pierCount, pierIdx, MAX_PIERS);
+
+        const buCount = Math.min(cp.buoyInfos.length, MAX_BUOYS - buoyIdx);
+        if (buCount > 0) {
+          copyCols(buoyBodies, cp.buoyCols, buCount, buoyIdx);
+          for (let i = 0; i < buCount; i++) {
+            activeBuoys.push({ index: buoyIdx + i, ...cp.buoyInfos[i] });
+          }
+          buoyIdx += buCount;
+        }
+
+        const umn = copyMats(umbrellaPoles, cp.umbrellaMats, cp.umbrellaCount, umbrellaIdx, MAX_UMBRELLAS);
+        if (umn > 0) {
+          copyMats(umbrellaCanopies, cp.umbrellaMats, umn, umbrellaIdx, MAX_UMBRELLAS);
+          copyCols(umbrellaCanopies, cp.umbrellaCols, umn, umbrellaIdx);
+          umbrellaIdx += umn;
+        }
+
+        const mshn = copyMats(mushroomStems, cp.mushroomMats, cp.mushroomCount, mushroomIdx, MAX_MUSHROOMS);
+        if (mshn > 0) {
+          copyMats(mushroomCaps, cp.mushroomMats, mshn, mushroomIdx, MAX_MUSHROOMS);
+          copyCols(mushroomCaps, cp.mushroomCols, mshn, mushroomIdx);
+          mushroomIdx += mshn;
         }
 
         const fn = copyMats(flowers, cp.flowerMats, cp.flowerCount, flowerIdx, MAX_FLOWERS);
@@ -1175,8 +1673,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
           flowerIdx += fn;
         }
 
-        const sn = copyMats(stones, cp.stoneMats, cp.stoneCount, stoneIdx, MAX_STONES);
-        stoneIdx += sn;
+        stoneIdx += copyMats(stones, cp.stoneMats, cp.stoneCount, stoneIdx, MAX_STONES);
       }
     }
 
@@ -1199,6 +1696,8 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     finalize(pineFoliage, pineIdx, true);
     finalize(roundTrunks, roundIdx);
     finalize(roundCrowns, roundIdx, true);
+    finalize(palmTrunks, palmIdx);
+    finalize(palmCrowns, palmIdx, true);
     finalize(cottageWalls, cottageIdx, true);
     finalize(cottageRoofs, cottageIdx, true);
     finalize(cottageWins, cottageIdx);
@@ -1206,10 +1705,37 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     finalize(millCaps, millIdx, true);
     millBlades.count = millIdx;
     finalize(toriiGates, toriiIdx);
+    finalize(pagodaBodies, pagodaIdx, true);
+    finalize(pagodaRoofs, pagodaIdx, true);
+    finalize(pagodaGlows, pagodaIdx);
+    finalize(lanternBodies, lanternIdx);
+    finalize(lanternCores, lanternIdx);
     finalize(lhTowers, lhIdx, true);
     finalize(lhAccents, lhIdx);
     finalize(lhBeacons, lhIdx);
+    lhBeams.count = lhIdx;
     finalize(crystalSpires, crystalIdx, true);
+    finalize(monolithArches, monolithIdx);
+    monolithRings.count = monolithIdx;
+    if (monolithRings.instanceColor) monolithRings.instanceColor.needsUpdate = true;
+    finalize(obsBases, obsIdx);
+    finalize(obsDomes, obsIdx);
+    finalize(obsGlows, obsIdx);
+    finalize(bridgeDecks, bridgeIdx);
+    finalize(bridgeAccents, bridgeIdx);
+    boatHulls.count = boatIdx;
+    boatSails.count = boatIdx;
+    if (boatSails.instanceColor) boatSails.instanceColor.needsUpdate = true;
+    finalize(lilyPads, lilyIdx);
+    finalize(lotusBlooms, lilyIdx, true);
+    finalize(piers, pierIdx);
+    buoyBodies.count = buoyIdx;
+    buoyBeacons.count = buoyIdx;
+    if (buoyBodies.instanceColor) buoyBodies.instanceColor.needsUpdate = true;
+    finalize(umbrellaPoles, umbrellaIdx);
+    finalize(umbrellaCanopies, umbrellaIdx, true);
+    finalize(mushroomStems, mushroomIdx);
+    finalize(mushroomCaps, mushroomIdx, true);
     finalize(flowers, flowerIdx, true);
     finalize(stones, stoneIdx);
   }
@@ -1221,9 +1747,6 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     if (cx === currentCenterCX && cz === currentCenterCZ) return;
     currentCenterCX = cx;
     currentCenterCZ = cz;
-
-    waterMesh.position.x = cx * CHUNK_SIZE;
-    waterMesh.position.z = cz * CHUNK_SIZE;
 
     const needed = [];
     for (let dz = -GRID_RADIUS; dz <= GRID_RADIUS; dz++) {
@@ -1251,6 +1774,7 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     }
 
     populateOuterSkirt(outerSkirt, cx, cz);
+    water.rebuildBathymetry(cx, cz);
     rebuildPropsForGrid(cx, cz);
   }
 
@@ -1266,18 +1790,14 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     updateChunksAround(playerPos);
   }
 
-  function update(elapsedTime, playerPos, currentAtmo) {
+  function update(dt, elapsedTime, playerPos, currentAtmo, planeState = null) {
     updateChunksAround(playerPos);
-
-    waterUniforms.uDeepColor.value.copy(currentAtmo.waterDeep);
-    waterUniforms.uShallowColor.value.copy(currentAtmo.waterShallow);
-    waterUniforms.uFoamColor.value.copy(currentAtmo.waterFoam);
-    waterUniforms.uSpecularColor.value.copy(currentAtmo.waterSpec);
+    water.update(dt, currentAtmo, planeState);
 
     windowMat.uniforms.uEmissive.value.copy(currentAtmo.windowGlow);
     windowMat.uniforms.uEmissiveIntensity.value = currentAtmo.windowEmissive;
 
-    // Spin hilltop windmills
+    // 1. Spin hilltop windmill sails
     if (activeWindmills.length > 0) {
       for (let i = 0; i < activeWindmills.length; i++) {
         const m = activeWindmills[i];
@@ -1290,6 +1810,83 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       }
       millBlades.instanceMatrix.needsUpdate = true;
     }
+
+    // 2. Sweep Mint Archipelago lighthouse golden light beams
+    if (activeLighthouses.length > 0) {
+      for (let i = 0; i < activeLighthouses.length; i++) {
+        const lh = activeLighthouses[i];
+        _pos.set(lh.x, lh.y, lh.z);
+        _euler.set(0.08, elapsedTime * lh.speed + lh.phase, 0, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.set(lh.scale, lh.scale, lh.scale);
+        _mat.compose(_pos, _quat, _scale);
+        lhBeams.setMatrixAt(lh.index, _mat);
+      }
+      lhBeams.instanceMatrix.needsUpdate = true;
+    }
+
+    // 3. Gently bob & rock origami paper sailboats on the water waves
+    if (activeBoats.length > 0) {
+      for (let i = 0; i < activeBoats.length; i++) {
+        const b = activeBoats[i];
+        const bob = Math.sin(elapsedTime * 1.65 + b.phase) * 0.18;
+        const pitch = Math.sin(elapsedTime * 1.45 + b.phase * 1.3) * 0.065;
+        const roll = Math.cos(elapsedTime * 1.25 + b.phase * 0.9) * 0.085;
+        const drift = Math.sin(elapsedTime * 0.35 + b.phase) * 2.2;
+        _pos.set(
+          b.x + Math.sin(b.yaw) * drift,
+          WATER_LEVEL + bob,
+          b.z + Math.cos(b.yaw) * drift
+        );
+        _euler.set(pitch, b.yaw, roll, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.setScalar(b.scale);
+        _mat.compose(_pos, _quat, _scale);
+        boatHulls.setMatrixAt(b.index, _mat);
+        boatSails.setMatrixAt(b.index, _mat);
+      }
+      boatHulls.instanceMatrix.needsUpdate = true;
+      boatSails.instanceMatrix.needsUpdate = true;
+    }
+
+    // 4. Bob channel buoys
+    if (activeBuoys.length > 0) {
+      for (let i = 0; i < activeBuoys.length; i++) {
+        const bu = activeBuoys[i];
+        const bob = Math.sin(elapsedTime * 2.1 + bu.phase) * 0.22;
+        const tiltX = Math.sin(elapsedTime * 1.7 + bu.phase) * 0.14;
+        const tiltZ = Math.cos(elapsedTime * 1.5 + bu.phase * 1.2) * 0.14;
+        _pos.set(bu.x, WATER_LEVEL + bob, bu.z);
+        _euler.set(tiltX, bu.phase, tiltZ, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.setScalar(1.0);
+        _mat.compose(_pos, _quat, _scale);
+        buoyBodies.setMatrixAt(bu.index, _mat);
+        buoyBeacons.setMatrixAt(bu.index, _mat);
+      }
+      buoyBodies.instanceMatrix.needsUpdate = true;
+      buoyBeacons.instanceMatrix.needsUpdate = true;
+    }
+
+    // 5. Spin & levitate Starlight monolith energy rings
+    if (activeMonolithRings.length > 0) {
+      for (let i = 0; i < activeMonolithRings.length; i++) {
+        const mr = activeMonolithRings[i];
+        const bob = Math.sin(elapsedTime * 1.8 + mr.phase) * 0.75;
+        _pos.set(mr.x, mr.y + bob, mr.z);
+        _euler.set(
+          Math.sin(elapsedTime * 0.9 + mr.phase) * 0.16,
+          mr.yaw + elapsedTime * 0.45,
+          elapsedTime * 0.85 + mr.phase,
+          'YXZ'
+        );
+        _quat.setFromEuler(_euler);
+        _scale.setScalar(mr.scale);
+        _mat.compose(_pos, _quat, _scale);
+        monolithRings.setMatrixAt(mr.index, _mat);
+      }
+      monolithRings.instanceMatrix.needsUpdate = true;
+    }
   }
 
   function dispose() {
@@ -1297,13 +1894,14 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
     chunks.forEach((c) => c.mesh.geometry.dispose());
     outerSkirt.mesh.geometry.dispose();
     terrainMat.dispose();
-    waterGeo.dispose();
-    waterMat.dispose();
+    water.dispose();
     [
       pineTrunkGeo,
       pineFoliageGeo,
       roundTrunkGeo,
       roundCrownGeo,
+      palmTrunkGeo,
+      palmCrownGeo,
       cottageWallGeo,
       cottageRoofGeo,
       cottageWinGeo,
@@ -1311,33 +1909,67 @@ export function createWorld(scene, atmosphere, sharedUniforms) {
       millCapGeo,
       millBladesGeo,
       toriiGeo,
+      pagodaBodyGeo,
+      pagodaRoofGeo,
+      pagodaGlowGeo,
+      lanternBodyGeo,
+      lanternCoreGeo,
       lhTowerGeo,
       lhAccentGeo,
       lhBeaconGeo,
+      lhBeamGeo,
       crystalGeo,
+      monolithArchGeo,
+      monolithRingGeo,
+      obsBaseGeo,
+      obsDomeGeo,
+      obsGlowGeo,
+      bridgeDeckGeo,
+      bridgeAccentGeo,
+      boatHullGeo,
+      boatSailGeo,
+      lilyPadGeo,
+      lotusGeo,
+      pierGeo,
+      buoyBodyGeo,
+      buoyBeaconGeo,
+      umbrellaPoleGeo,
+      umbrellaCanopyGeo,
+      mushroomStemGeo,
+      mushroomCapGeo,
+      rockClusterGeo,
       flowerGeo,
-      stoneGeo,
     ].forEach((g) => g.dispose());
     [
       trunkMat,
+      woodMat,
       foliageMat,
       wallMat,
       roofMat,
       windowMat,
       sailMat,
+      boatHullMat,
       toriiMat,
       lighthouseStripeMat,
       beaconMat,
       crystalMat,
       stoneMat,
+      darkStoneMat,
+      domeBrassMat,
+      lilyMat,
+      creamStemMat,
       flowerMat,
+      lighthouseBeamMat,
     ].forEach((m) => m.dispose());
   }
 
   return {
     update,
     forceRebuild,
+    spawnWaterRipple: water.spawnRipple,
     dispose,
     activeTreeTops,
+    activeThreadGates,
+    activeCloseCallTargets,
   };
 }
