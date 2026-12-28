@@ -48,12 +48,14 @@ function onePoleAlpha(cutoffHz, sampleRate) {
 
 /**
  * Generates a seamless, DC-blocked, equal-power crossfaded, sample-rate-invariant pink breeze buffer.
+ * Warms up the multi-pole pink & DC filters before recording so the loop seam is 100% spectrally stationary.
  */
-function createSeamlessBreezeBuffer(ctx, durationSec = 2.4) {
+function createSeamlessBreezeBuffer(ctx, durationSec = 3.6) {
   const sr = ctx.sampleRate;
   const len = Math.max(512, Math.floor(sr * durationSec));
-  const fadeSamples = Math.min(Math.floor(len * 0.25), Math.floor(sr * 0.12));
+  const fadeSamples = Math.min(Math.floor(len * 0.25), Math.floor(sr * 0.16));
   const totalGen = len + fadeSamples;
+  const warmupSamples = Math.floor(sr * 0.35);
   const buf = ctx.createBuffer(1, len, sr);
   const raw = new Float32Array(totalGen);
 
@@ -71,7 +73,7 @@ function createSeamlessBreezeBuffer(ctx, durationSec = 2.4) {
   let dcIn = 0;
   let dcOut = 0;
 
-  for (let i = 0; i < totalGen; i++) {
+  for (let i = 0; i < warmupSamples + totalGen; i++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
     const white = seed * INV_I32;
     b0 += a0 * (white - b0);
@@ -80,7 +82,9 @@ function createSeamlessBreezeBuffer(ctx, durationSec = 2.4) {
     const pink = (b0 * 1.1 + b1 * 0.88 + b2 * 0.56 + white * 0.04) * 0.54;
     dcOut = dcR * (dcOut + pink - dcIn);
     dcIn = pink;
-    raw[i] = dcOut;
+    if (i >= warmupSamples) {
+      raw[i - warmupSamples] = dcOut;
+    }
   }
 
   const out = buf.getChannelData(0);
@@ -188,12 +192,19 @@ export function createAudioEngine() {
   function rampMasterGain(target, timeConstant) {
     if (!ctx || !masterGain) return;
     const now = ctx.currentTime;
+    const param = masterGain.gain;
     try {
-      masterGain.gain.cancelScheduledValues(now);
+      if (typeof param.cancelAndHoldAtTime === 'function') {
+        param.cancelAndHoldAtTime(now);
+      } else {
+        const cur = param.value;
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(cur, now);
+      }
     } catch {
       // Ignore on older implementations
     }
-    masterGain.gain.setTargetAtTime(target, now, timeConstant);
+    param.setTargetAtTime(target, now, timeConstant);
   }
 
   function enterSuspendedState() {
@@ -419,12 +430,13 @@ export function createAudioEngine() {
     masterGain.gain.value = muted || isBackgroundHidden ? 0 : MASTER_VOLUME;
     masterGain.connect(ctx.destination);
 
+    // Brickwall safety net only (high threshold + tight knee so normal flight/music NEVER pumps!)
     masterLimiter = ctx.createDynamicsCompressor();
-    masterLimiter.threshold.value = -2.0;
-    masterLimiter.knee.value = 6.0;
-    masterLimiter.ratio.value = 12.0;
-    masterLimiter.attack.value = 0.003;
-    masterLimiter.release.value = 0.12;
+    masterLimiter.threshold.value = -1.5;
+    masterLimiter.knee.value = 3.0;
+    masterLimiter.ratio.value = 16.0;
+    masterLimiter.attack.value = 0.002;
+    masterLimiter.release.value = 0.09;
     masterLimiter.connect(masterGain);
 
     masterMix = ctx.createGain();
@@ -432,19 +444,19 @@ export function createAudioEngine() {
     masterMix.connect(masterLimiter);
 
     sfxGain = ctx.createGain();
-    sfxGain.gain.value = 1.18;
+    sfxGain.gain.value = 0.94;
     sfxGain.connect(masterMix);
 
     // Airy shimmer echo bus for chimes & UI (synced to 108 BPM eighth-note groove)
     delayNode = ctx.createDelay(1.0);
     delayNode.delayTime.value = 0.2778;
     const delayFeedback = ctx.createGain();
-    delayFeedback.gain.value = 0.28;
+    delayFeedback.gain.value = 0.24;
     const delayFilter = ctx.createBiquadFilter();
     delayFilter.type = 'lowpass';
-    delayFilter.frequency.value = safeFilterFreq(ctx, 2500);
+    delayFilter.frequency.value = safeFilterFreq(ctx, 2400);
     const delayWet = ctx.createGain();
-    delayWet.gain.value = 0.72;
+    delayWet.gain.value = 0.42;
 
     delayNode.connect(delayFilter);
     delayFilter.connect(delayFeedback);
@@ -452,8 +464,8 @@ export function createAudioEngine() {
     delayFilter.connect(delayWet);
     delayWet.connect(sfxGain);
 
-    // Seamless crossfaded DC-blocked pink-tinted breeze loop (exact integer duration, zero loop seam pop!)
-    noiseBuffer = createSeamlessBreezeBuffer(ctx, 2.0);
+    // Seamless crossfaded DC-blocked pink-tinted breeze loop (3.6s warmed up -> zero periodic timbre wobble or seam pop!)
+    noiseBuffer = createSeamlessBreezeBuffer(ctx, 3.6);
 
     windSrc = ctx.createBufferSource();
     windSrc.buffer = noiseBuffer;
@@ -462,10 +474,10 @@ export function createAudioEngine() {
     windFilter = ctx.createBiquadFilter();
     windFilter.type = 'bandpass';
     windFilter.frequency.value = safeFilterFreq(ctx, 340);
-    windFilter.Q.value = 0.9;
+    windFilter.Q.value = 0.85;
 
     windGain = ctx.createGain();
-    windGain.gain.value = 0.0001;
+    windGain.gain.value = 0.0;
 
     windSrc.connect(windFilter);
     windFilter.connect(windGain);
@@ -492,7 +504,8 @@ export function createAudioEngine() {
     const safeHz = clamp(Number.isFinite(freq) ? freq : 440, 40, ctx.sampleRate * 0.45);
     const atk = Math.min(0.012, safeDecay * 0.35);
 
-    const now = ctx.currentTime + Math.max(0, delayOffset);
+    // +8ms future anchor guarantees setValueAtTime never lands in the past on the audio thread (zero onset click!)
+    const now = ctx.currentTime + 0.008 + Math.max(0, delayOffset);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
@@ -500,7 +513,8 @@ export function createAudioEngine() {
 
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(safeAmp, now + atk);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + safeDecay);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + safeDecay);
+    gain.gain.linearRampToValueAtTime(0.0, now + safeDecay + 0.018);
 
     osc.connect(gain);
     gain.connect(sfxGain);
@@ -534,7 +548,7 @@ export function createAudioEngine() {
 
   function playBarrelRoll(dir = 1) {
     if (!canPlaySfx()) return;
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + 0.008;
     const dirPitch = dir < 0 ? 0.96 : 1.04;
 
     music.triggerBarrelRollFlourish(dir);
@@ -544,21 +558,22 @@ export function createAudioEngine() {
       src.buffer = noiseBuffer;
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.Q.value = 2.2;
+      filter.Q.value = 2.0;
       filter.frequency.setValueAtTime(safeFilterFreq(ctx, 360 * dirPitch), now);
       filter.frequency.exponentialRampToValueAtTime(safeFilterFreq(ctx, 1620 * dirPitch), now + 0.18);
       filter.frequency.exponentialRampToValueAtTime(safeFilterFreq(ctx, 420 * dirPitch), now + 0.46);
 
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.18, now + 0.08);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.0004, now + 0.48);
+      gain.gain.linearRampToValueAtTime(0.0, now + 0.50);
 
       src.connect(filter);
       filter.connect(gain);
       gain.connect(sfxGain);
       bindSfxDisconnect(src, filter, gain);
-      src.start(now, Math.random() * 1.1, 0.50);
+      src.start(now, Math.random() * Math.max(0.1, noiseBuffer.duration - 0.6), 0.52);
     }
 
     if (activeSfxVoices < MAX_SFX_VOICES) {
@@ -570,15 +585,16 @@ export function createAudioEngine() {
       osc.frequency.exponentialRampToValueAtTime(369.99 * dirPitch, now + 0.42);
 
       oscGain.gain.setValueAtTime(0.0001, now);
-      oscGain.gain.linearRampToValueAtTime(0.068, now + 0.04);
-      oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.44);
+      oscGain.gain.linearRampToValueAtTime(0.064, now + 0.04);
+      oscGain.gain.exponentialRampToValueAtTime(0.0004, now + 0.44);
+      oscGain.gain.linearRampToValueAtTime(0.0, now + 0.455);
 
       osc.connect(oscGain);
       oscGain.connect(sfxGain);
       if (delayNode) oscGain.connect(delayNode);
       bindSfxDisconnect(osc, oscGain);
       osc.start(now);
-      osc.stop(now + 0.46);
+      osc.stop(now + 0.475);
     }
 
     playTone(880.0 * dirPitch, 0.038, 0.34, 0.12, 'sine', true);
@@ -586,7 +602,7 @@ export function createAudioEngine() {
 
   function playCrash(isWater = false) {
     if (!canPlaySfx() || activeSfxVoices >= MAX_SFX_VOICES) return;
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + 0.008;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = isWater ? 'sine' : 'triangle';
@@ -594,14 +610,15 @@ export function createAudioEngine() {
     osc.frequency.exponentialRampToValueAtTime(isWater ? 75 : 44, now + (isWater ? 0.28 : 0.22));
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.20, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + 0.32);
+    gain.gain.linearRampToValueAtTime(0.0, now + 0.34);
 
     osc.connect(gain);
     gain.connect(sfxGain);
     bindSfxDisconnect(osc, gain);
     osc.start(now);
-    osc.stop(now + 0.35);
+    osc.stop(now + 0.36);
 
     if (isWater) {
       playTone(480, 0.055, 0.24, 0.05, 'sine', true);
@@ -650,7 +667,7 @@ export function createAudioEngine() {
     if (nowMs - lastUiPopAt < 35) return;
     lastUiPopAt = nowMs;
 
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + 0.008;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
@@ -658,14 +675,15 @@ export function createAudioEngine() {
     osc.frequency.exponentialRampToValueAtTime(760, now + 0.045);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.055, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+    gain.gain.linearRampToValueAtTime(0.052, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + 0.06);
+    gain.gain.linearRampToValueAtTime(0.0, now + 0.072);
 
     osc.connect(gain);
     gain.connect(sfxGain);
     bindSfxDisconnect(osc, gain);
     osc.start(now);
-    osc.stop(now + 0.07);
+    osc.stop(now + 0.085);
   }
 
   function playUiPop() {
@@ -678,7 +696,7 @@ export function createAudioEngine() {
     if (nowMs - lastSoftGustAt < 80) return;
     lastSoftGustAt = nowMs;
 
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + 0.008;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
@@ -686,14 +704,15 @@ export function createAudioEngine() {
     osc.frequency.exponentialRampToValueAtTime(410 * pitchMul, now + 0.22);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.052, now + 0.045);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+    gain.gain.linearRampToValueAtTime(0.048, now + 0.045);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + 0.34);
+    gain.gain.linearRampToValueAtTime(0.0, now + 0.358);
 
     osc.connect(gain);
     gain.connect(sfxGain);
     bindSfxDisconnect(osc, gain);
     osc.start(now);
-    osc.stop(now + 0.36);
+    osc.stop(now + 0.38);
   }
 
   function playSoftGust(pitchMul = 1.0) {
@@ -791,7 +810,7 @@ export function createAudioEngine() {
     const now = ctx.currentTime;
     const speedNorm = clamp((planeState.speed - 16) / 36, 0, 1);
     const activeFactor =
-      mode === 'playing' ? 1.0 : mode === 'paused' ? 0.10 : mode === 'dead' ? 0.08 : 0.18;
+      mode === 'playing' ? 1.0 : mode === 'paused' ? 0.08 : mode === 'dead' ? 0.06 : 0.14;
     const rollArc = planeState.isBarrelRolling
       ? Math.sin((planeState.barrelRollProgress || 0) * Math.PI)
       : 0;
@@ -803,28 +822,27 @@ export function createAudioEngine() {
       Math.max(
         170,
         (260 +
-          speedNorm * 620 +
-          (planeState.isBoosting ? 180 : 0) +
-          (planeState.isSkimming ? 135 : 0) +
-          rollArc * 340) *
-          (1.0 + cloudFactor * 0.22)
+          speedNorm * 580 +
+          (planeState.isBoosting ? 160 : 0) +
+          (planeState.isSkimming ? 120 : 0) +
+          rollArc * 300) *
+          (1.0 + cloudFactor * 0.20)
       )
     );
-    const targetGain = Math.max(
-      0.0001,
-      (0.028 + speedNorm * 0.095 + (planeState.isSkimming ? 0.036 : 0) + rollArc * 0.048) *
-        activeFactor *
-        cloudAirSoften *
-        thermalYield
-    );
+    const rawWindGain =
+      (0.022 + speedNorm * 0.078 + (planeState.isSkimming ? 0.030 : 0) + rollArc * 0.042) *
+      activeFactor *
+      cloudAirSoften *
+      thermalYield;
+    const targetGain = rawWindGain < 0.0004 ? 0.0 : rawWindGain;
 
     if (Math.abs(targetFreq - lastWindFreq) > 4) {
       lastWindFreq = targetFreq;
-      windFilter.frequency.setTargetAtTime(targetFreq, now, 0.12);
+      windFilter.frequency.setTargetAtTime(targetFreq, now, 0.14);
     }
-    if (Math.abs(targetGain - lastWindGain) > 0.001) {
+    if (Math.abs(targetGain - lastWindGain) > 0.001 || (targetGain === 0 && lastWindGain !== 0)) {
       lastWindGain = targetGain;
-      windGain.gain.setTargetAtTime(targetGain, now, 0.15);
+      windGain.gain.setTargetAtTime(targetGain, now, 0.16);
     }
   }
 

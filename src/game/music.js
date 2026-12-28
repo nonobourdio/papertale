@@ -172,9 +172,37 @@ const BIOME_PATTERNS = {
 };
 
 // Anchor pitches for Karplus-Strong waveguide synthesis (max ±3 semitones pitch shift -> instant init!)
-const HARP_ANCHORS = [50, 56, 62, 68, 74, 80];
-const KOTO_ANCHORS = [62, 68, 74, 80];
+const HARP_ANCHORS = [50, 56, 62, 68, 74, 80, 86];
+const KOTO_ANCHORS = [62, 68, 74, 80, 86];
 const HARP_ARP_SEQ = [0, -1, 2, -1, 4, -1, 3, 2, 1, -1, 3, -1, 4, -1, 2, -1];
+
+// Precomputed equal-power crossfade curves (sin² + cos² = 1 -> 0.0 dB legato bar transitions!)
+function makeEqualPowerCurve(peak, isFadeIn, steps = 33) {
+  const arr = new Float32Array(steps);
+  const denom = steps - 1;
+  for (let i = 0; i < steps; i++) {
+    const u = i / denom;
+    arr[i] = peak * (isFadeIn ? Math.sin(u * Math.PI * 0.5) : Math.cos(u * Math.PI * 0.5));
+  }
+  arr[0] = isFadeIn ? 0.0 : peak;
+  arr[denom] = isFadeIn ? peak : 0.0;
+  return arr;
+}
+
+const STRING_MAIN_IN = makeEqualPowerCurve(0.088, true);
+const STRING_MAIN_OUT = makeEqualPowerCurve(0.088, false);
+const STRING_PARTNER_IN = makeEqualPowerCurve(0.048, true);
+const STRING_PARTNER_OUT = makeEqualPowerCurve(0.048, false);
+
+const CHOIR_MAIN_IN = makeEqualPowerCurve(0.092, true);
+const CHOIR_MAIN_OUT = makeEqualPowerCurve(0.092, false);
+const CHOIR_PARTNER_IN = makeEqualPowerCurve(0.048, true);
+const CHOIR_PARTNER_OUT = makeEqualPowerCurve(0.048, false);
+
+const BRASS_MAIN_IN = makeEqualPowerCurve(0.082, true);
+const BRASS_MAIN_OUT = makeEqualPowerCurve(0.082, false);
+const BRASS_PARTNER_IN = makeEqualPowerCurve(0.042, true);
+const BRASS_PARTNER_OUT = makeEqualPowerCurve(0.042, false);
 
 function findNearestAnchor(anchors, midi) {
   let best = anchors[0];
@@ -189,13 +217,45 @@ function findNearestAnchor(anchors, midi) {
   return best;
 }
 
+/**
+ * Removes residual DC offset and applies smooth cosine onset/tail fades so buffers start & end at exact 0.0.
+ */
+function polishOneShotBuffer(data, sr, fadeInMs = 2.0, fadeOutMs = 22.0) {
+  const len = data.length;
+  if (len < 8) return;
+
+  // 1. Subtract mean DC offset
+  let sum = 0;
+  for (let i = 0; i < len; i++) sum += data[i];
+  const mean = sum / len;
+  if (Math.abs(mean) > 1e-6) {
+    for (let i = 0; i < len; i++) data[i] -= mean;
+  }
+
+  // 2. Smooth raised-cosine onset and tail fade-out (guarantees exact 0.0 endpoints, zero clicks!)
+  const fadeInLen = Math.min(Math.floor(len * 0.15), Math.max(8, Math.floor((sr * fadeInMs) / 1000)));
+  const fadeOutLen = Math.min(Math.floor(len * 0.45), Math.max(16, Math.floor((sr * fadeOutMs) / 1000)));
+
+  for (let i = 0; i < fadeInLen; i++) {
+    const u = i / fadeInLen;
+    data[i] *= 0.5 - 0.5 * Math.cos(u * Math.PI);
+  }
+  for (let i = 0; i < fadeOutLen; i++) {
+    const u = i / fadeOutLen;
+    data[len - 1 - i] *= 0.5 - 0.5 * Math.cos(u * Math.PI);
+  }
+  data[0] = 0;
+  data[len - 1] = 0;
+}
+
 // =========================================================================
 // PROCEDURAL BUFFER & WAVETABLE GENERATORS (FAST & SAMPLE-RATE INVARIANT)
 // =========================================================================
 
 /**
  * Generates a compact, RMS-calibrated stereo velvet-noise reverb impulse response.
- * Uses true exponential RT60 decay (zero Math.pow in loop) and sample-rate-invariant air damping,
+ * Uses diffused soft early-reflection bursts (zero single-sample Dirac slapback clicks),
+ * true exponential RT60 decay, and sample-rate-invariant air damping,
  * paired with `ConvolverNode.normalize = false` for consistent loudness across all browsers/DACs.
  */
 function createReverbImpulse(ctx, durationSec = 1.45, targetEnergy = 0.42) {
@@ -205,37 +265,56 @@ function createReverbImpulse(ctx, durationSec = 1.45, targetEnergy = 0.42) {
   let seed = (Math.floor(durationSec * 9973) + 1337) | 0;
   const INV_I32 = 4.656612873077393e-10;
 
-  const fadeOutLen = Math.max(64, Math.floor(sr * 0.04));
+  const fadeInLen = Math.max(32, Math.floor(sr * 0.012));
+  const fadeOutLen = Math.max(64, Math.floor(sr * 0.06));
+  const erClusterLen = Math.max(16, Math.floor(sr * 0.0032));
 
   for (let ch = 0; ch < 2; ch++) {
     const out = buf.getChannelData(ch);
     const preDelay = Math.min(len - 64, Math.floor(sr * (ch === 0 ? 0.014 : 0.021)));
-    const erTimes = ch === 0 ? [0.017, 0.035, 0.059, 0.086] : [0.022, 0.043, 0.070, 0.098];
+    const erTimes = ch === 0 ? [0.018, 0.036, 0.059, 0.086] : [0.023, 0.044, 0.071, 0.098];
+
+    // Diffused soft early reflections (filtered 3.2ms Hann bursts instead of harsh 1-sample Dirac clicks)
+    const erAlpha = onePoleAlpha(2800, sr);
     for (let e = 0; e < erTimes.length; e++) {
-      const idx = Math.floor(erTimes[e] * sr);
-      if (idx < len) out[idx] += (0.24 - e * 0.045) * (e % 2 === 0 ? 1 : -1);
+      const start = Math.floor(erTimes[e] * sr);
+      const gain = (0.14 - e * 0.024) * (e % 2 === 0 ? 1 : -1);
+      let erLp = 0;
+      for (let k = 0; k < erClusterLen && start + k < len; k++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+        const w = seed * INV_I32;
+        erLp += erAlpha * (w - erLp);
+        const win = Math.sin((k / erClusterLen) * Math.PI);
+        out[start + k] += erLp * win * gain;
+      }
     }
 
     const tailLen = Math.max(1, len - preDelay);
-    // True exponential decay to -60 dB at end of tail
     const decayMul = Math.exp(-6.9078 / tailLen);
+    const dcR = Math.exp((-2 * Math.PI * 30) / sr);
     let env = 1.0;
     let lp = 0;
-    let alpha = onePoleAlpha(4400, sr);
+    let alpha = onePoleAlpha(4200, sr);
+    let dcIn = 0;
+    let dcOut = 0;
     let energy = 0;
 
     for (let i = preDelay; i < len; i++) {
-      if (((i - preDelay) & 63) === 0) {
-        const progress = (i - preDelay) / tailLen;
-        alpha = onePoleAlpha(4400 - progress * 3100, sr);
+      const offset = i - preDelay;
+      if ((offset & 63) === 0) {
+        const progress = offset / tailLen;
+        alpha = onePoleAlpha(4200 - progress * 2900, sr);
       }
       seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
       const white = seed * INV_I32;
       lp += alpha * (white - lp);
-      const fade = i > len - fadeOutLen ? (len - i) / fadeOutLen : 1.0;
-      const sample = out[i] + lp * env * 0.45 * fade;
-      out[i] = sample;
-      energy += sample * sample;
+      const onset = offset < fadeInLen ? 0.5 - 0.5 * Math.cos((offset / fadeInLen) * Math.PI) : 1.0;
+      const fade = i > len - fadeOutLen ? 0.5 - 0.5 * Math.cos(((len - 1 - i) / fadeOutLen) * Math.PI) : 1.0;
+      const raw = (out[i] + lp * env * 0.45 * onset) * fade;
+      dcOut = dcR * (dcOut + raw - dcIn);
+      dcIn = raw;
+      out[i] = dcOut;
+      energy += dcOut * dcOut;
       env *= decayMul;
     }
 
@@ -244,6 +323,8 @@ function createReverbImpulse(ctx, durationSec = 1.45, targetEnergy = 0.42) {
     for (let i = 0; i < len; i++) {
       out[i] *= norm;
     }
+    out[0] = 0;
+    out[len - 1] = 0;
   }
 
   return buf;
@@ -251,91 +332,127 @@ function createReverbImpulse(ctx, durationSec = 1.45, targetEnergy = 0.42) {
 
 /**
  * Sample-rate-invariant Karplus-Strong physical waveguide plucked string synthesizer.
- * Includes a 2.5ms onset fade-in and 80ms tail fade-out for 100% click-free plucks.
+ * Features Jaffe-Smith 1st-order allpass fractional-delay tuning (< 0.1 cent accuracy at any SR!),
+ * 28 Hz DC blocking, and smooth raised-cosine onset/tail envelopes for 100% click-free plucks.
  */
 function createKarplusStrongBuffer(
   ctx,
   freq,
   durationSec = 1.25,
-  brightnessHz = 4200,
+  brightnessHz = 3600,
   pluckPos = 0.28,
-  damping = 0.9962
+  damping = 0.9964
 ) {
   const sr = ctx.sampleRate;
   const len = Math.max(512, Math.floor(sr * durationSec));
   const buf = ctx.createBuffer(1, len, sr);
   const out = buf.getChannelData(0);
 
-  const period = Math.max(8, Math.round(sr / freq));
+  // Sample-rate-consistent waveguide lowpass weight & exact phase-delay compensation
+  const prevWeight = clamp(0.45 * Math.min(1.05, 48000 / sr), 0.22, 0.48);
+  const currWeight = 1.0 - prevWeight;
+  const w0 = (2 * Math.PI * freq) / sr;
+  const lpDelay =
+    w0 > 1e-5
+      ? -Math.atan2(-prevWeight * Math.sin(w0), currWeight + prevWeight * Math.cos(w0)) / w0
+      : prevWeight;
+
+  // Split remaining delay into integer ring length + 1st-order allpass fractional delay in [0.3, 1.3)
+  const exactPeriod = sr / freq;
+  const remDelay = Math.max(8.5, exactPeriod - lpDelay);
+  const period = Math.max(8, Math.floor(remDelay - 0.3));
+  const frac = clamp(remDelay - period, 0.2, 1.4);
+  const apCoeff = (1.0 - frac) / (1.0 + frac);
+
   const ring = new Float32Array(period);
 
   let seed = (Math.floor(freq * 100) + Math.floor(pluckPos * 1000)) | 0;
   const INV_I32 = 4.656612873077393e-10;
 
+  // Warm two-pass lowpass excitation so initial pluck is organic and never clicks
   const exAlpha = onePoleAlpha(brightnessHz, sr);
-  let filt = 0;
+  let f1 = 0;
+  let f2 = 0;
   for (let i = 0; i < period; i++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
     const raw = seed * INV_I32;
-    filt += exAlpha * (raw - filt);
-    ring[i] = filt;
+    f1 += exAlpha * (raw - f1);
+    f2 += exAlpha * (f1 - f2);
+    ring[i] = f2;
   }
 
   const pickDelay = Math.max(1, Math.min(period - 1, Math.round(period * pluckPos)));
   const shaped = new Float32Array(period);
   let mean = 0;
   for (let i = 0; i < period; i++) {
-    shaped[i] = ring[i] - ring[(i + pickDelay) % period] * 0.65;
+    shaped[i] = ring[i] - ring[(i + pickDelay) % period] * 0.62;
     mean += shaped[i];
   }
   mean /= period;
   for (let i = 0; i < period; i++) ring[i] = (shaped[i] - mean) * 0.9;
 
-  // Sample-rate-consistent waveguide lowpass weight & soundboard resonance
-  const prevWeight = clamp(0.46 * Math.min(1.05, 48000 / sr), 0.22, 0.48);
-  const currWeight = 1.0 - prevWeight;
   const bodyCoeff = 2 * Math.cos((2 * Math.PI * 195) / sr);
-  const bodyR = Math.exp((-Math.PI * 22) / sr);
+  const bodyR = Math.exp((-Math.PI * 26) / sr);
   const bodyR2 = bodyR * bodyR;
-  const fadeInLen = Math.max(16, Math.floor(sr * 0.0025));
-  const fadeOutLen = Math.max(64, Math.floor(sr * 0.08));
+  const dcR = Math.exp((-2 * Math.PI * 28) / sr);
+  const fadeInLen = Math.max(32, Math.floor(sr * 0.005));
+  const fadeOutLen = Math.max(64, Math.floor(sr * 0.09));
 
   let ptr = 0;
   let prev = ring[period - 1];
+  let apPrevIn = 0;
+  let apPrevOut = 0;
   let body1 = 0;
   let body2 = 0;
+  let dcIn = 0;
+  let dcOut = 0;
   let peak = 0.001;
 
   for (let i = 0; i < len; i++) {
     const curr = ring[ptr];
-    const nextVal = damping * (currWeight * curr + prevWeight * prev);
+    const lpVal = damping * (currWeight * curr + prevWeight * prev);
     prev = curr;
-    ring[ptr] = nextVal;
+
+    // 1st-order allpass fractional delay for exact equal-tempered tuning
+    const apOut = apCoeff * lpVal + apPrevIn - apCoeff * apPrevOut;
+    apPrevIn = lpVal;
+    apPrevOut = apOut;
+
+    ring[ptr] = apOut;
     ptr++;
     if (ptr >= period) ptr = 0;
 
-    const bOut = nextVal * 0.055 + bodyCoeff * bodyR * body1 - bodyR2 * body2;
+    const bOut = apOut * 0.048 + bodyCoeff * bodyR * body1 - bodyR2 * body2;
     body2 = body1;
     body1 = bOut;
 
     let env = 1.0;
-    if (i < fadeInLen) env = i / fadeInLen;
-    else if (i > len - fadeOutLen) env = (len - i) / fadeOutLen;
+    if (i < fadeInLen) {
+      env = 0.5 - 0.5 * Math.cos((i / fadeInLen) * Math.PI);
+    } else if (i > len - fadeOutLen) {
+      env = 0.5 - 0.5 * Math.cos(((len - 1 - i) / fadeOutLen) * Math.PI);
+    }
 
-    const sample = (nextVal + bOut * 0.24) * env;
-    out[i] = sample;
-    const a = Math.abs(sample);
+    const rawSample = (apOut + bOut * 0.20) * env;
+    dcOut = dcR * (dcOut + rawSample - dcIn);
+    dcIn = rawSample;
+
+    out[i] = dcOut;
+    const a = Math.abs(dcOut);
     if (a > peak) peak = a;
   }
 
   const norm = 0.74 / peak;
   for (let i = 0; i < len; i++) out[i] *= norm;
+  out[0] = 0;
+  out[len - 1] = 0;
 
   return buf;
 }
 
 /**
  * Sample-rate-invariant organic acoustic percussion samples rendered once at init.
+ * Every buffer is DC-removed and smoothly cosine-faded to exact 0.0 at both endpoints (zero truncation clicks!).
  */
 function createPercussionBuffers(ctx) {
   const sr = ctx.sampleRate;
@@ -345,91 +462,110 @@ function createPercussionBuffers(ctx) {
     return seed / 4294967296;
   };
 
-  // 1. Warm woody acoustic kick
-  const kickLen = Math.floor(sr * 0.32);
+  // 1. Warm woody acoustic kick (340ms with full smooth tail fade to 0.0 — zero end-of-buffer pop!)
+  const kickLen = Math.floor(sr * 0.34);
   const kickBuf = ctx.createBuffer(1, kickLen, sr);
   const kd = kickBuf.getChannelData(0);
   let phase = 0;
   for (let i = 0; i < kickLen; i++) {
     const t = i / sr;
-    const freq = 46 + 88 * Math.exp(-t * 36);
+    const freq = 48 + 84 * Math.exp(-t * 36);
     phase += (2 * Math.PI * freq) / sr;
-    const atk = Math.min(1, t / 0.002);
-    const body = Math.sin(phase) * Math.exp(-t * 9.5);
-    const click = Math.sin(2 * Math.PI * 1250 * t) * Math.exp(-t * 230) * 0.14;
-    kd[i] = Math.tanh((body * 1.12 + click) * 1.15) * 0.85 * atk;
+    const atk = Math.min(1, t / 0.003);
+    const body = Math.sin(phase) * Math.exp(-t * 10.5);
+    const beater = Math.sin(2 * Math.PI * 1080 * t) * Math.exp(-t * 210) * 0.11;
+    kd[i] = Math.tanh((body * 1.08 + beater) * 1.1) * 0.80 * atk;
   }
+  polishOneShotBuffer(kd, sr, 2.5, 48.0);
 
-  // 2. Soft brushed acoustic snare (sample-rate-invariant bandpass)
-  const snareLen = Math.floor(sr * 0.21);
+  // 2. Soft brushed acoustic snare (band-limited warm brush + woody shell, zero harsh spike clicks)
+  const snareLen = Math.floor(sr * 0.22);
   const snareBuf = ctx.createBuffer(1, snareLen, sr);
   const sd = snareBuf.getChannelData(0);
-  const snareHiA = onePoleAlpha(4200, sr);
-  const snareLoA = onePoleAlpha(900, sr);
+  const snareHiA = onePoleAlpha(3600, sr);
+  const snareLoA = onePoleAlpha(860, sr);
+  const snareSmoothA = onePoleAlpha(5200, sr);
   let bp1 = 0;
   let bp2 = 0;
+  let sm = 0;
   for (let i = 0; i < snareLen; i++) {
     const t = i / sr;
     const white = rand() * 2 - 1;
     bp1 += snareHiA * (white - bp1);
     bp2 += snareLoA * (bp1 - bp2);
-    const brush = (bp1 - bp2) * Math.min(1, t / 0.008) * Math.exp(-t * 21);
-    const tone = Math.sin(2 * Math.PI * (196 - t * 88) * t) * Math.exp(-t * 34) * 0.34;
-    sd[i] = (brush * 0.92 + tone) * 0.68;
+    const brush = (bp1 - bp2) * Math.min(1, t / 0.010) * Math.exp(-t * 22);
+    const tone = Math.sin(2 * Math.PI * (196 - t * 82) * t) * Math.exp(-t * 34) * 0.34;
+    const raw = (brush * 0.85 + tone) * 0.64;
+    sm += snareSmoothA * (raw - sm);
+    sd[i] = sm;
   }
+  polishOneShotBuffer(sd, sr, 3.0, 32.0);
 
   // 3. Woody rim click / clave
-  const rimLen = Math.floor(sr * 0.062);
+  const rimLen = Math.floor(sr * 0.072);
   const rimBuf = ctx.createBuffer(1, rimLen, sr);
   const rd = rimBuf.getChannelData(0);
+  const rimLpA = onePoleAlpha(3200, sr);
+  let rimN = 0;
   for (let i = 0; i < rimLen; i++) {
     const t = i / sr;
-    const env = Math.min(1, t / 0.002) * Math.exp(-t * 72);
+    const env = Math.min(1, t / 0.003) * Math.exp(-t * 68);
+    rimN += rimLpA * ((rand() * 2 - 1) - rimN);
     const s =
       Math.sin(2 * Math.PI * 860 * t) * 0.58 +
-      Math.sin(2 * Math.PI * 1790 * t) * 0.30 +
-      (rand() * 2 - 1) * 0.16 * Math.exp(-t * 140);
-    rd[i] = s * env * 0.68;
+      Math.sin(2 * Math.PI * 1790 * t) * 0.26 +
+      rimN * 0.14 * Math.exp(-t * 140);
+    rd[i] = s * env * 0.62;
   }
+  polishOneShotBuffer(rd, sr, 2.5, 16.0);
 
-  // 4. Silky studio shaker
-  const shakerLen = Math.floor(sr * 0.09);
+  // 4. Silky studio shaker (double-smoothed highpass/lowpass noise for zero digital grit)
+  const shakerLen = Math.floor(sr * 0.095);
   const shakerBuf = ctx.createBuffer(1, shakerLen, sr);
   const sh = shakerBuf.getChannelData(0);
-  const shHpA = Math.exp((-2 * Math.PI * 3200) / sr);
-  const shLpA = onePoleAlpha(7200, sr);
+  const shHpA = Math.exp((-2 * Math.PI * 2800) / sr);
+  const shLpA = onePoleAlpha(6200, sr);
   let hpIn = 0;
   let hpOut = 0;
-  let lpOut = 0;
+  let lp1 = 0;
+  let lp2 = 0;
   for (let i = 0; i < shakerLen; i++) {
     const t = i / sr;
     const white = rand() * 2 - 1;
     hpOut = shHpA * (hpOut + white - hpIn);
     hpIn = white;
-    lpOut += shLpA * (hpOut - lpOut);
-    const env = Math.min(1, t / 0.012) * Math.exp(-t * 48);
-    sh[i] = lpOut * env * 0.42;
+    lp1 += shLpA * (hpOut - lp1);
+    lp2 += shLpA * (lp1 - lp2);
+    const env = Math.min(1, t / 0.014) * Math.exp(-t * 48);
+    sh[i] = lp2 * env * 0.44;
   }
+  polishOneShotBuffer(sh, sr, 4.0, 20.0);
 
-  // 5. Crisp airy hi-hat / ride sparkle
-  const hatLen = Math.floor(sr * 0.115);
+  // 5. Crisp airy hi-hat / ride sparkle (smooth band-limited shimmer)
+  const hatLen = Math.floor(sr * 0.12);
   const hatBuf = ctx.createBuffer(1, hatLen, sr);
   const hd = hatBuf.getChannelData(0);
-  const hatHpA = Math.exp((-2 * Math.PI * 5200) / sr);
+  const hatHpA = Math.exp((-2 * Math.PI * 4400) / sr);
+  const hatLpA = onePoleAlpha(7600, sr);
   let hIn = 0;
   let hOut = 0;
+  let hLp1 = 0;
+  let hLp2 = 0;
   for (let i = 0; i < hatLen; i++) {
     const t = i / sr;
     const white = rand() * 2 - 1;
     hOut = hatHpA * (hOut + white - hIn);
     hIn = white;
+    hLp1 += hatLpA * (hOut - hLp1);
+    hLp2 += hatLpA * (hLp1 - hLp2);
     const metal =
-      Math.sin(2 * Math.PI * 3420 * t) * 0.16 +
-      Math.sin(2 * Math.PI * 5180 * t) * 0.12 +
-      Math.sin(2 * Math.PI * 7630 * t) * 0.09;
-    const env = Math.min(1, t / 0.0025) * Math.exp(-t * 42);
-    hd[i] = (hOut * 0.58 + metal) * env * 0.40;
+      Math.sin(2 * Math.PI * 3420 * t) * 0.14 +
+      Math.sin(2 * Math.PI * 5180 * t) * 0.10 +
+      Math.sin(2 * Math.PI * 6920 * t) * 0.06;
+    const env = Math.min(1, t / 0.004) * Math.exp(-t * 42);
+    hd[i] = (hLp2 * 0.62 + metal) * env * 0.36;
   }
+  polishOneShotBuffer(hd, sr, 3.0, 24.0);
 
   return { kick: kickBuf, snare: snareBuf, rim: rimBuf, shaker: shakerBuf, hat: hatBuf };
 }
@@ -566,10 +702,8 @@ export function createMusicEngine() {
   let echoReturn = null;
   let breathNoiseBuf = null;
 
-  // Shared permanent stem filters & formant banks
+  // Shared permanent stem filters & formant banks (only static or smoothly-slid filters are shared!)
   let stringsFilter = null;
-  let brassFilter = null;
-  let bassFilter = null;
   let arpFilter = null;
   let choirF1 = null;
   let choirF2 = null;
@@ -606,24 +740,30 @@ export function createMusicEngine() {
   let lastCloudReturn = -1;
   let lastCloudFb = -1;
   let lastArpFilterHz = -1;
+  let lastChoirF1Hz = -1;
+  let lastChoirF2Hz = -1;
 
-  // Voice tracking to prevent overload on slow devices
+  // Priority-aware voice budgeting (generous headroom so core harmony/melody never starve!)
   let activeVoices = 0;
-  const MAX_ACTIVE_VOICES = 48;
+  let isOfflineScheduling = false;
+  const MAX_ACTIVE_VOICES = 96;
+  const ORNAMENT_VOICE_CAP = 76;
 
-  // Pad wake-up tracking so silent choir/brass don't burn CPU yet bloom immediately on demand
+  // Pad wake-up & bar-timeline tracking so silent choir/brass wake cleanly on the actual playing bar
+  let stringsPlayingUntil = 0;
   let choirPlayingUntil = 0;
   let brassPlayingUntil = 0;
   let currentBarEndTime = 0;
+  const scheduledBars = []; // Tiny rolling queue of { bar, startTime, endTime }
 
-  // Mixer settings
+  // Mixer settings (calibrated transparent glue + headroom below masterLimiter -> zero bus pumping!)
   let musicVolume = 0.88;
-  const MUSIC_MAKEUP_GAIN = 2.2; // Calibrated post-compressor makeup (+6.8 dB) for healthy -18 dB RMS
+  const MUSIC_MAKEUP_GAIN = 1.62;
   let adaptiveEnabled = true;
   let auditionPreset = 'auto';
   let auditionOpenFilter = false;
 
-  // Musical clock & lookahead scheduler
+  // Musical clock & lookahead scheduler (steady 108 BPM locked to echo/shimmer grid!)
   let schedulerTimer = null;
   let nextStepTime = 0;
   let globalStep = 0;
@@ -676,10 +816,18 @@ export function createMusicEngine() {
     solo: manualSolo,
   };
 
-  function bindAutoDisconnect(source, nodeA, nodeB) {
-    activeVoices++;
+  function hasVoiceHeadroom(isOrnament = false) {
+    if (isOfflineScheduling) return true;
+    return activeVoices < (isOrnament ? ORNAMENT_VOICE_CAP : MAX_ACTIVE_VOICES);
+  }
+
+  function bindAutoDisconnect(source, nodeA, nodeB, nodeC) {
+    if (!isOfflineScheduling) {
+      activeVoices++;
+    }
+    const countVoice = !isOfflineScheduling;
     source.onended = () => {
-      activeVoices = Math.max(0, activeVoices - 1);
+      if (countVoice) activeVoices = Math.max(0, activeVoices - 1);
       try { source.disconnect(); } catch {}
       if (nodeA) {
         try { nodeA.disconnect(); } catch {}
@@ -687,8 +835,38 @@ export function createMusicEngine() {
       if (nodeB) {
         try { nodeB.disconnect(); } catch {}
       }
+      if (nodeC) {
+        try { nodeC.disconnect(); } catch {}
+      }
       source.onended = null;
     };
+  }
+
+  function getActiveBarIndex(nowTime) {
+    if (scheduledBars.length === 0) return currentBar;
+    // Prune expired bars while keeping the most recent active entry
+    while (scheduledBars.length > 1 && scheduledBars[0].endTime <= nowTime) {
+      scheduledBars.shift();
+    }
+    for (let i = 0; i < scheduledBars.length; i++) {
+      const b = scheduledBars[i];
+      if (nowTime >= b.startTime && nowTime < b.endTime) {
+        return b.bar;
+      }
+    }
+    return scheduledBars[0].bar;
+  }
+
+  function getActiveBarEntry(nowTime) {
+    if (scheduledBars.length === 0) return null;
+    while (scheduledBars.length > 1 && scheduledBars[0].endTime <= nowTime) {
+      scheduledBars.shift();
+    }
+    for (let i = 0; i < scheduledBars.length; i++) {
+      const b = scheduledBars[i];
+      if (nowTime >= b.startTime && nowTime < b.endTime) return b;
+    }
+    return scheduledBars[0];
   }
 
   function getKsAnchor(cache, anchors, midi, isKoto) {
@@ -697,8 +875,8 @@ export function createMusicEngine() {
     if (!buf && ctx) {
       const freq = midiToFreq(anchorMidi);
       buf = isKoto
-        ? createKarplusStrongBuffer(ctx, freq, 1.15, 6200, 0.12, 0.9952)
-        : createKarplusStrongBuffer(ctx, freq, 1.25, 3900, 0.28, 0.9964);
+        ? createKarplusStrongBuffer(ctx, freq, 1.15, 3600, 0.14, 0.9956)
+        : createKarplusStrongBuffer(ctx, freq, 1.25, 3400, 0.28, 0.9964);
       cache.set(anchorMidi, buf);
     }
     return { buf, rate: Math.pow(2, (midi - anchorMidi) / 12) };
@@ -706,35 +884,48 @@ export function createMusicEngine() {
 
   let warmTimer = null;
 
-  function warmUpHarpAnchors(syncOnly = false) {
-    // Generate central anchor synchronously (~1ms); stagger remaining 5 across idle ticks so click never stutters!
+  function warmUpWaveguideAnchors(syncOnly = false) {
+    // Generate central harp anchor synchronously (~1ms); stagger remaining harp + koto anchors across idle slices!
     getKsAnchor(ksHarpCache, HARP_ANCHORS, HARP_ANCHORS[2], false);
     if (syncOnly || typeof window === 'undefined') {
       for (let i = 0; i < HARP_ANCHORS.length; i++) {
         getKsAnchor(ksHarpCache, HARP_ANCHORS, HARP_ANCHORS[i], false);
       }
+      for (let i = 0; i < KOTO_ANCHORS.length; i++) {
+        getKsAnchor(ksKotoCache, KOTO_ANCHORS, KOTO_ANCHORS[i], true);
+      }
       return;
+    }
+    const queue = [];
+    for (let i = 0; i < HARP_ANCHORS.length; i++) {
+      if (!ksHarpCache.has(HARP_ANCHORS[i])) queue.push({ cache: ksHarpCache, anchors: HARP_ANCHORS, midi: HARP_ANCHORS[i], isKoto: false });
+    }
+    for (let i = 0; i < KOTO_ANCHORS.length; i++) {
+      if (!ksKotoCache.has(KOTO_ANCHORS[i])) queue.push({ cache: ksKotoCache, anchors: KOTO_ANCHORS, midi: KOTO_ANCHORS[i], isKoto: true });
     }
     let idx = 0;
     const stepWarm = () => {
       warmTimer = null;
       if (disposed || !ctx) return;
-      while (idx < HARP_ANCHORS.length && ksHarpCache.has(HARP_ANCHORS[idx])) idx++;
-      if (idx < HARP_ANCHORS.length) {
-        getKsAnchor(ksHarpCache, HARP_ANCHORS, HARP_ANCHORS[idx], false);
-        idx++;
-        if (idx < HARP_ANCHORS.length) {
-          warmTimer = setTimeout(stepWarm, 35);
+      if (idx < queue.length) {
+        const item = queue[idx++];
+        if (!item.cache.has(item.midi)) {
+          getKsAnchor(item.cache, item.anchors, item.midi, item.isKoto);
+        }
+        if (idx < queue.length) {
+          warmTimer = setTimeout(stepWarm, 32);
         }
       }
     };
-    warmTimer = setTimeout(stepWarm, 35);
+    if (queue.length > 0) {
+      warmTimer = setTimeout(stepWarm, 32);
+    }
   }
 
   function startSchedulerTimer() {
     if (disableTimerOpt || disposed || suspended || !initialized || typeof window === 'undefined') return;
     if (schedulerTimer === null) {
-      schedulerTimer = window.setInterval(runScheduler, 30);
+      schedulerTimer = window.setInterval(runScheduler, 25);
     }
   }
 
@@ -748,9 +939,11 @@ export function createMusicEngine() {
   function resyncClock() {
     if (!ctx || !initialized) return;
     nextStepTime = ctx.currentTime + 0.06;
+    stringsPlayingUntil = 0;
     choirPlayingUntil = 0;
     brassPlayingUntil = 0;
     currentBarEndTime = nextStepTime;
+    scheduledBars.length = 0;
   }
 
   function setSuspended(isSuspended) {
@@ -772,89 +965,102 @@ export function createMusicEngine() {
     disableTimerOpt = Boolean(opts.disableTimer);
     initialized = true;
 
-    // 1. Master music channel strip: Dry/Wet -> Filter -> Warmth/Air EQ -> Glue Compressor -> Makeup -> Out
+    // 1. Master music channel strip: Dry/Wet -> Filter -> Warmth/Air EQ -> Transparent Glue Compressor -> Makeup -> Out
     musicOutGain = ctx.createGain();
     musicOutGain.gain.value = musicVolume * MUSIC_MAKEUP_GAIN;
     musicOutGain.connect(destination);
 
     compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -16;
-    compressor.knee.value = 18;
-    compressor.ratio.value = 3.0;
-    compressor.attack.value = 0.012;
-    compressor.release.value = 0.20;
+    compressor.threshold.value = -12;
+    compressor.knee.value = 14;
+    compressor.ratio.value = 2.0;
+    compressor.attack.value = 0.020;
+    compressor.release.value = 0.25;
     compressor.connect(musicOutGain);
 
     airShelf = ctx.createBiquadFilter();
     airShelf.type = 'highshelf';
     airShelf.frequency.value = safeFilterFreq(ctx, 7600);
-    airShelf.gain.value = 1.4;
+    airShelf.gain.value = 1.0;
     airShelf.connect(compressor);
 
     warmthShelf = ctx.createBiquadFilter();
     warmthShelf.type = 'lowshelf';
-    warmthShelf.frequency.value = safeFilterFreq(ctx, 140);
-    warmthShelf.gain.value = 1.8;
+    warmthShelf.frequency.value = safeFilterFreq(ctx, 130);
+    warmthShelf.gain.value = 0.8;
     warmthShelf.connect(airShelf);
 
     masterFilter = ctx.createBiquadFilter();
     masterFilter.type = 'lowpass';
     masterFilter.frequency.value = safeFilterFreq(ctx, 15500);
-    masterFilter.Q.value = 0.72;
+    masterFilter.Q.value = 0.707;
     masterFilter.connect(warmthShelf);
 
     dryBus = ctx.createGain();
     dryBus.gain.value = 0.88;
     dryBus.connect(masterFilter);
 
-    // 2. Single Compact RMS-Calibrated Stereo Hall Convolver (cuts FFT load ~78% vs dual convolvers!)
+    // 2. Single Compact RMS-Calibrated Stereo Hall Convolver (smooth diffused ERs, zero slapback clicks!)
     hallConvolver = ctx.createConvolver();
     hallConvolver.normalize = false;
-    hallConvolver.buffer = createReverbImpulse(ctx, 1.45, 0.42);
+    hallConvolver.buffer = createReverbImpulse(ctx, 1.45, 0.40);
     hallReturn = ctx.createGain();
-    hallReturn.gain.value = 0.30;
+    hallReturn.gain.value = 0.28;
     hallConvolver.connect(hallReturn);
     hallReturn.connect(masterFilter);
 
-    // 3. Lightweight Stereo Cloud Shimmer Bus (cross-coupled damped delays -> hall -> master)
-    // Produces a lush 3.2s celestial cathedral above the clouds at ~2% of a second Convolver's CPU!
+    // 3. Diffused Stereo Cloud Shimmer Bus (2-stage allpass diffusion -> gently damped tempo-friendly stereo delays -> hall)
+    // Eliminates metallic comb ringing & off-grid slapback while creating a silky celestial halo above the clouds!
     cloudInput = ctx.createGain();
     const cloudHp = ctx.createBiquadFilter();
     cloudHp.type = 'highpass';
-    cloudHp.frequency.value = safeFilterFreq(ctx, 270);
+    cloudHp.frequency.value = safeFilterFreq(ctx, 310);
+
+    const cloudDiff1 = ctx.createBiquadFilter();
+    cloudDiff1.type = 'allpass';
+    cloudDiff1.frequency.value = safeFilterFreq(ctx, 680);
+    cloudDiff1.Q.value = 0.7;
+
+    const cloudDiff2 = ctx.createBiquadFilter();
+    cloudDiff2.type = 'allpass';
+    cloudDiff2.frequency.value = safeFilterFreq(ctx, 1540);
+    cloudDiff2.Q.value = 0.7;
 
     const cloudDelayL = ctx.createDelay(0.5);
     const cloudDelayR = ctx.createDelay(0.5);
-    cloudDelayL.delayTime.value = 0.187;
-    cloudDelayR.delayTime.value = 0.241;
+    // Tempo-coherent 16th (0.1389s) and dotted-16th (0.2083s) at 108 BPM
+    cloudDelayL.delayTime.value = 0.1389;
+    cloudDelayR.delayTime.value = 0.2083;
 
     const cloudLpL = ctx.createBiquadFilter();
     cloudLpL.type = 'lowpass';
-    cloudLpL.frequency.value = safeFilterFreq(ctx, 3500);
+    cloudLpL.frequency.value = safeFilterFreq(ctx, 2600);
     const cloudLpR = ctx.createBiquadFilter();
     cloudLpR.type = 'lowpass';
-    cloudLpR.frequency.value = safeFilterFreq(ctx, 3200);
+    cloudLpR.frequency.value = safeFilterFreq(ctx, 2350);
 
     cloudFbL = ctx.createGain();
-    cloudFbL.gain.value = 0.36;
+    cloudFbL.gain.value = 0.24;
     cloudFbR = ctx.createGain();
-    cloudFbR.gain.value = 0.34;
+    cloudFbR.gain.value = 0.22;
 
     const hasPanner = typeof ctx.createStereoPanner === 'function';
     const cloudPanL = hasPanner ? ctx.createStereoPanner() : ctx.createGain();
-    if (hasPanner) cloudPanL.pan.value = -0.62;
+    if (hasPanner) cloudPanL.pan.value = -0.58;
     const cloudPanR = hasPanner ? ctx.createStereoPanner() : ctx.createGain();
-    if (hasPanner) cloudPanR.pan.value = 0.62;
+    if (hasPanner) cloudPanR.pan.value = 0.58;
 
     cloudReturn = ctx.createGain();
-    cloudReturn.gain.value = 0.26;
+    cloudReturn.gain.value = 0.22;
 
     const cloudToHall = ctx.createGain();
-    cloudToHall.gain.value = 0.42;
+    cloudToHall.gain.value = 0.52;
 
     cloudInput.connect(cloudHp);
-    cloudHp.connect(cloudDelayL);
-    cloudHp.connect(cloudDelayR);
+    cloudHp.connect(cloudDiff1);
+    cloudDiff1.connect(cloudDiff2);
+    cloudDiff2.connect(cloudDelayL);
+    cloudDiff2.connect(cloudDelayR);
 
     cloudDelayL.connect(cloudLpL);
     cloudLpL.connect(cloudPanL);
@@ -872,7 +1078,7 @@ export function createMusicEngine() {
     cloudReturn.connect(cloudToHall);
     cloudToHall.connect(hallConvolver);
 
-    // 4. Fixed-Time Dotted-8th / 8th Stereo Ping-Pong Echo (synced to 108 BPM — zero pitch warble!)
+    // 4. Fixed-Time Dotted-8th / 8th Stereo Ping-Pong Echo (locked tightly to 108 BPM — zero pitch warble or drift!)
     echoInput = ctx.createGain();
     const echoL = ctx.createDelay(1.0);
     const echoR = ctx.createDelay(1.0);
@@ -881,23 +1087,23 @@ export function createMusicEngine() {
 
     const echoFilterL = ctx.createBiquadFilter();
     echoFilterL.type = 'lowpass';
-    echoFilterL.frequency.value = safeFilterFreq(ctx, 3100);
+    echoFilterL.frequency.value = safeFilterFreq(ctx, 2900);
     const echoFilterR = ctx.createBiquadFilter();
     echoFilterR.type = 'lowpass';
-    echoFilterR.frequency.value = safeFilterFreq(ctx, 2700);
+    echoFilterR.frequency.value = safeFilterFreq(ctx, 2500);
 
     const fbL = ctx.createGain();
-    fbL.gain.value = 0.28;
+    fbL.gain.value = 0.24;
     const fbR = ctx.createGain();
-    fbR.gain.value = 0.26;
+    fbR.gain.value = 0.22;
 
     const panL = hasPanner ? ctx.createStereoPanner() : ctx.createGain();
-    if (hasPanner) panL.pan.value = -0.56;
+    if (hasPanner) panL.pan.value = -0.54;
     const panR = hasPanner ? ctx.createStereoPanner() : ctx.createGain();
-    if (hasPanner) panR.pan.value = 0.56;
+    if (hasPanner) panR.pan.value = 0.54;
 
     echoReturn = ctx.createGain();
-    echoReturn.gain.value = 0.28;
+    echoReturn.gain.value = 0.24;
 
     echoInput.connect(echoL);
     echoL.connect(echoFilterL);
@@ -914,30 +1120,39 @@ export function createMusicEngine() {
 
     echoReturn.connect(masterFilter);
 
-    // 5. Breath noise buffer for expressive flute chiff
+    // 5. Breath noise buffer for expressive flute chiff (band-limited smooth white noise)
     const bLen = Math.max(128, Math.floor(ctx.sampleRate * 0.32));
     breathNoiseBuf = ctx.createBuffer(1, bLen, ctx.sampleRate);
     const bd = breathNoiseBuf.getChannelData(0);
-    for (let i = 0; i < bLen; i++) bd[i] = Math.random() * 2 - 1;
+    let bSeed = 19283 | 0;
+    const bLpA = onePoleAlpha(6500, ctx.sampleRate);
+    let bLp = 0;
+    for (let i = 0; i < bLen; i++) {
+      bSeed = (Math.imul(bSeed, 1664525) + 1013904223) | 0;
+      const w = bSeed * 4.656612873077393e-10;
+      bLp += bLpA * (w - bLp);
+      bd[i] = bLp;
+    }
+    polishOneShotBuffer(bd, ctx.sampleRate, 3.0, 12.0);
 
-    // 6. Pre-build custom PeriodicWaves, organic percussion buffers, & compact Harp anchors
+    // 6. Pre-build custom PeriodicWaves, click-free percussion buffers, & staggered Harp + Koto anchors
     waves = createCustomWaves(ctx);
     percBuffers = createPercussionBuffers(ctx);
-    warmUpHarpAnchors(disableTimerOpt);
+    warmUpWaveguideAnchors(disableTimerOpt);
 
-    // 7. Create all 11 separated instrument stem channel strips with shared filters & pan racks!
+    // 7. Create all 11 separated instrument stem channel strips (studio-balanced baseGains within cohesive ~8 dB pocket!)
     const sendSpecs = {
-      strings: { dry: 0.72, hall: 0.48, cloud: 0.26, echo: 0.0,  baseGain: 0.52 },
-      piano:   { dry: 0.84, hall: 0.34, cloud: 0.14, echo: 0.08, baseGain: 0.58 },
-      harp:    { dry: 0.80, hall: 0.30, cloud: 0.12, echo: 0.22, baseGain: 0.48 },
-      bass:    { dry: 1.00, hall: 0.05, cloud: 0.0,  echo: 0.0,  baseGain: 0.72 },
-      drums:   { dry: 0.96, hall: 0.12, cloud: 0.0,  echo: 0.04, baseGain: 0.62 },
-      arp:     { dry: 0.72, hall: 0.20, cloud: 0.10, echo: 0.40, baseGain: 0.34 },
-      brass:   { dry: 0.72, hall: 0.46, cloud: 0.14, echo: 0.08, baseGain: 0.46 },
-      flute:   { dry: 0.80, hall: 0.40, cloud: 0.22, echo: 0.20, baseGain: 0.64 },
-      biome:   { dry: 0.80, hall: 0.30, cloud: 0.14, echo: 0.24, baseGain: 0.46 },
-      choir:   { dry: 0.44, hall: 0.42, cloud: 0.78, echo: 0.0,  baseGain: 0.56 },
-      celesta: { dry: 0.64, hall: 0.30, cloud: 0.68, echo: 0.42, baseGain: 0.58 },
+      strings: { dry: 0.76, hall: 0.40, cloud: 0.20, echo: 0.0,  baseGain: 0.62 },
+      piano:   { dry: 0.86, hall: 0.30, cloud: 0.12, echo: 0.06, baseGain: 0.96 },
+      harp:    { dry: 0.84, hall: 0.26, cloud: 0.10, echo: 0.18, baseGain: 0.96 },
+      bass:    { dry: 1.00, hall: 0.04, cloud: 0.0,  echo: 0.0,  baseGain: 0.62 },
+      drums:   { dry: 0.96, hall: 0.10, cloud: 0.0,  echo: 0.0,  baseGain: 0.68 },
+      arp:     { dry: 0.78, hall: 0.18, cloud: 0.08, echo: 0.30, baseGain: 0.92 },
+      brass:   { dry: 0.76, hall: 0.38, cloud: 0.12, echo: 0.0,  baseGain: 0.56 },
+      flute:   { dry: 0.84, hall: 0.34, cloud: 0.16, echo: 0.16, baseGain: 0.86 },
+      biome:   { dry: 0.84, hall: 0.26, cloud: 0.12, echo: 0.18, baseGain: 0.98 },
+      choir:   { dry: 0.50, hall: 0.38, cloud: 0.56, echo: 0.0,  baseGain: 0.78 },
+      celesta: { dry: 0.72, hall: 0.28, cloud: 0.44, echo: 0.26, baseGain: 0.86 },
     };
 
     for (const def of STEM_DEFS) {
@@ -980,79 +1195,68 @@ export function createMusicEngine() {
       };
     }
 
-    // Permanent shared stem filters & pan racks (eliminates ~80% of per-note AudioNode allocations)
+    // Permanent shared stem filters (ONLY for static or smoothly-slid cutoffs; bass & brass use per-voice/per-bar filters!)
     stringsFilter = ctx.createBiquadFilter();
     stringsFilter.type = 'lowpass';
-    stringsFilter.frequency.value = safeFilterFreq(ctx, 1100);
-    stringsFilter.Q.value = 0.6;
+    stringsFilter.frequency.value = safeFilterFreq(ctx, 1180);
+    stringsFilter.Q.value = 0.62;
     stringsFilter.connect(stems.strings.input);
-    stems.strings.panRack = createPanRack(ctx, stringsFilter, [-0.48, -0.16, 0.16, 0.48]);
+    stems.strings.panRack = createPanRack(ctx, stringsFilter, [-0.56, -0.24, 0.24, 0.56]);
 
     const pianoFilter = ctx.createBiquadFilter();
     pianoFilter.type = 'lowpass';
-    pianoFilter.frequency.value = safeFilterFreq(ctx, 2150);
+    pianoFilter.frequency.value = safeFilterFreq(ctx, 2350);
     pianoFilter.Q.value = 0.55;
     pianoFilter.connect(stems.piano.input);
     stems.piano.panRack = createPanRack(ctx, pianoFilter, [-0.42, -0.21, 0, 0.21, 0.42]);
 
     const harpFilter = ctx.createBiquadFilter();
     harpFilter.type = 'lowpass';
-    harpFilter.frequency.value = safeFilterFreq(ctx, 4100);
+    harpFilter.frequency.value = safeFilterFreq(ctx, 4200);
     harpFilter.connect(stems.harp.input);
     stems.harp.panRack = createPanRack(ctx, harpFilter, [-0.52, -0.26, 0, 0.26, 0.52]);
-
-    bassFilter = ctx.createBiquadFilter();
-    bassFilter.type = 'lowpass';
-    bassFilter.frequency.value = safeFilterFreq(ctx, 320);
-    bassFilter.Q.value = 1.15;
-    bassFilter.connect(stems.bass.input);
 
     stems.drums.panRack = createPanRack(ctx, stems.drums.input, [-0.36, -0.14, 0, 0.22, 0.36]);
 
     arpFilter = ctx.createBiquadFilter();
     arpFilter.type = 'lowpass';
-    arpFilter.frequency.value = safeFilterFreq(ctx, 2600);
-    arpFilter.Q.value = 1.1;
+    arpFilter.frequency.value = safeFilterFreq(ctx, 2700);
+    arpFilter.Q.value = 0.9;
     arpFilter.connect(stems.arp.input);
     stems.arp.panRack = createPanRack(ctx, arpFilter, [-0.55, -0.28, 0, 0.28, 0.55]);
 
-    brassFilter = ctx.createBiquadFilter();
-    brassFilter.type = 'lowpass';
-    brassFilter.frequency.value = safeFilterFreq(ctx, 1400);
-    brassFilter.Q.value = 1.05;
-    brassFilter.connect(stems.brass.input);
-    stems.brass.panRack = createPanRack(ctx, brassFilter, [-0.34, 0, 0.34]);
+    stems.brass.panRack = createPanRack(ctx, stems.brass.input, [-0.48, -0.18, 0.18, 0.48]);
 
     const fluteFilter = ctx.createBiquadFilter();
     fluteFilter.type = 'lowpass';
-    fluteFilter.frequency.value = safeFilterFreq(ctx, 3200);
+    fluteFilter.frequency.value = safeFilterFreq(ctx, 3400);
     fluteFilter.connect(stems.flute.input);
     stems.flute.panRack = createPanRack(ctx, fluteFilter, [-0.14, 0.24]);
 
     stems.biome.panRack = createPanRack(ctx, stems.biome.input, [-0.26, 0.26]);
 
-    // Permanent dual-formant vocal bank for Cloud Choir
+    // Permanent warm dual-formant vocal bank for Cloud Choir (smooth cloud-modulated cutoffs, ZERO bar-boundary snaps!)
     const choirBus = ctx.createGain();
     choirF1 = ctx.createBiquadFilter();
     choirF1.type = 'bandpass';
-    choirF1.Q.value = 2.4;
-    choirF1.frequency.value = safeFilterFreq(ctx, 540);
+    choirF1.Q.value = 1.5;
+    choirF1.frequency.value = safeFilterFreq(ctx, 530);
 
     choirF2 = ctx.createBiquadFilter();
     choirF2.type = 'bandpass';
-    choirF2.Q.value = 3.0;
-    choirF2.frequency.value = safeFilterFreq(ctx, 1080);
+    choirF2.Q.value = 1.8;
+    choirF2.frequency.value = safeFilterFreq(ctx, 1120);
 
     const choirWarmLp = ctx.createBiquadFilter();
     choirWarmLp.type = 'lowpass';
-    choirWarmLp.frequency.value = safeFilterFreq(ctx, 900);
+    choirWarmLp.frequency.value = safeFilterFreq(ctx, 960);
 
     const f1Gain = ctx.createGain();
-    f1Gain.gain.value = 0.68;
+    f1Gain.gain.value = 0.58;
     const f2Gain = ctx.createGain();
-    f2Gain.gain.value = 0.36;
+    f2Gain.gain.value = 0.32;
     const warmGain = ctx.createGain();
-    warmGain.gain.value = 0.26;
+    warmGain.gain.value = 0.38;
 
     choirBus.connect(choirF1);
     choirBus.connect(choirF2);
@@ -1063,12 +1267,13 @@ export function createMusicEngine() {
     f1Gain.connect(stems.choir.input);
     f2Gain.connect(stems.choir.input);
     warmGain.connect(stems.choir.input);
-    stems.choir.panRack = createPanRack(ctx, choirBus, [-0.52, 0, 0.52]);
+    stems.choir.panRack = createPanRack(ctx, choirBus, [-0.56, -0.24, 0.24, 0.56]);
 
     stems.celesta.panRack = createPanRack(ctx, stems.celesta.input, [-0.55, -0.28, 0, 0.28, 0.55]);
 
     nextStepTime = ctx.currentTime + 0.06;
     currentBarEndTime = nextStepTime;
+    scheduledBars.length = 0;
     globalStep = 0;
     currentBar = 0;
 
@@ -1122,69 +1327,91 @@ export function createMusicEngine() {
     stemActivity[id] = Math.min(1.0, Math.max(stemActivity[id], amt));
   }
 
-  // 1. HORIZON STRINGS — Lush 4-voice stereo detuned string ensemble pad
+  // 1. HORIZON STRINGS — Stereo-split 4-voice legato ensemble (equal-power crossfade, ZERO beating, ZERO bar dip!)
   function playStringBar(chord, time, barDur) {
     if (manualMuted.strings || (hasAnySolo() && !manualSolo.strings)) return;
-    if (activeVoices > MAX_ACTIVE_VOICES) return;
+    if (!hasVoiceHeadroom(false)) return;
+
+    const safeDur = Math.max(0.45, barDur);
+    stringsPlayingUntil = Math.max(stringsPlayingUntil, time + safeDur);
 
     const brightness = safeFilterFreq(
       ctx,
-      780 + smooth.speedNorm * 620 + smooth.cloudCalm * 680
+      920 + smooth.speedNorm * 560 + smooth.cloudCalm * 640
     );
-    stringsFilter.frequency.setTargetAtTime(brightness, time, 0.35);
+    stringsFilter.frequency.setTargetAtTime(brightness, time, 0.45);
 
     const notes = chord.pad;
-    const attackEnd = time + Math.min(0.72, barDur * 0.35);
-    const sustainEnd = time + Math.max(0.82, barDur - 0.14);
-    const releaseEnd = time + barDur + 0.72;
-    const stopTime = releaseEnd + 0.05;
+    const xf = Math.min(0.26, safeDur * 0.42);
+    const stopTime = time + safeDur + xf + 0.04;
+    const rack = stems.strings.panRack.nodes;
+
+    // Alternating L/R primary & opposite-side partner pan indices so no same-pitch pair sums in mono!
+    const mainPanIdx = [0, 3, 1, 2];
+    const partPanIdx = [3, 0, 2, 1];
+    const detunePairs = [
+      [-2.3, 1.9],
+      [2.1, -1.8],
+      [-1.9, 2.2],
+      [2.4, -2.0],
+    ];
 
     for (let i = 0; i < notes.length; i++) {
-      const freq = midiToFreq(notes[i] + (smooth.cloudCalm > 0.65 && i === notes.length - 1 ? 12 : 0));
-      const panDest = stems.strings.panRack.nodes[i % stems.strings.panRack.nodes.length];
+      const freq = midiToFreq(notes[i] + (smooth.cloudCalm > 0.72 && i === notes.length - 1 ? 12 : 0));
+      const dp = detunePairs[i % detunePairs.length];
 
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, time);
-      env.gain.linearRampToValueAtTime(0.095, attackEnd);
-      env.gain.linearRampToValueAtTime(0.086, sustainEnd);
-      env.gain.exponentialRampToValueAtTime(0.0001, releaseEnd);
-      env.connect(panDest);
+      // Primary voice on its own stereo position
+      const mainEnv = ctx.createGain();
+      mainEnv.gain.value = 0.0;
+      mainEnv.gain.setValueCurveAtTime(STRING_MAIN_IN, time, xf);
+      mainEnv.gain.setValueCurveAtTime(STRING_MAIN_OUT, time + safeDur, xf);
+      mainEnv.connect(rack[mainPanIdx[i % 4]]);
 
       const oscA = ctx.createOscillator();
-      const oscB = ctx.createOscillator();
       oscA.setPeriodicWave(waves.stringWave);
-      oscB.setPeriodicWave(waves.stringWave);
       oscA.frequency.setValueAtTime(freq, time);
-      oscB.frequency.setValueAtTime(freq, time);
-      oscA.detune.setValueAtTime(-5.0, time);
-      oscB.detune.setValueAtTime(5.0, time);
-
-      oscA.connect(env);
-      oscB.connect(env);
-      bindAutoDisconnect(oscA, env);
-      bindAutoDisconnect(oscB);
+      oscA.detune.setValueAtTime(dp[0], time);
+      oscA.connect(mainEnv);
+      bindAutoDisconnect(oscA, mainEnv);
       oscA.start(time);
-      oscB.start(time);
       oscA.stop(stopTime);
-      oscB.stop(stopTime);
+
+      // Opposite-side softer ensemble partner (creates wide orchestral chorus with ZERO sine-wave phase null!)
+      if (hasVoiceHeadroom(true)) {
+        const partEnv = ctx.createGain();
+        partEnv.gain.value = 0.0;
+        partEnv.gain.setValueCurveAtTime(STRING_PARTNER_IN, time, xf);
+        partEnv.gain.setValueCurveAtTime(STRING_PARTNER_OUT, time + safeDur, xf);
+        partEnv.connect(rack[partPanIdx[i % 4]]);
+
+        const oscB = ctx.createOscillator();
+        oscB.setPeriodicWave(waves.stringWave);
+        oscB.frequency.setValueAtTime(freq, time);
+        oscB.detune.setValueAtTime(dp[1], time);
+        oscB.connect(partEnv);
+        bindAutoDisconnect(oscB, partEnv);
+        oscB.start(time);
+        oscB.stop(stopTime);
+      }
     }
     pulseActivity('strings', 0.85);
   }
 
   // 2. FELT / RHODES ELECTRIC PIANO — Warm tender harmonic wave + soft accent tine
   function playPianoNote(midi, time, durSec, vel = 0.7) {
-    if (!isStemAudible('piano') || activeVoices > MAX_ACTIVE_VOICES) return;
+    if (!isStemAudible('piano') || !hasVoiceHeadroom(false)) return;
     const safeDur = Math.max(0.18, durSec);
     const freq = midiToFreq(midi);
     const panDest = pickPanNode(stems.piano.panRack, clamp((midi - 62) * 0.025, -0.42, 0.42));
 
     const env = ctx.createGain();
-    const peak = Math.max(0.0005, 0.145 * vel);
-    const midTime = Math.min(0.28, safeDur * 0.45);
+    const peak = Math.max(0.0005, 0.185 * vel);
+    const midTime = Math.min(0.32, safeDur * 0.45);
     env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(peak, time + 0.011);
-    env.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.38), time + midTime);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + safeDur);
+    env.gain.linearRampToValueAtTime(peak, time + 0.012);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.44), time + midTime);
+    env.gain.exponentialRampToValueAtTime(0.0004, time + safeDur);
+    env.gain.linearRampToValueAtTime(0.0, time + safeDur + 0.02);
     env.connect(panDest);
 
     const osc = ctx.createOscillator();
@@ -1195,28 +1422,29 @@ export function createMusicEngine() {
     osc.start(time);
     osc.stop(time + safeDur + 0.04);
 
-    // Subtle bell tine transient on melodic/accent notes only (saves 4 oscillators per downbeat!)
-    if (vel >= 0.62 && activeVoices < MAX_ACTIVE_VOICES - 4) {
+    // Subtle bell tine transient on melodic/accent notes only
+    if (vel >= 0.62 && hasVoiceHeadroom(true)) {
       const tine = ctx.createOscillator();
       const tineGain = ctx.createGain();
       tine.type = 'sine';
       tine.frequency.setValueAtTime(freq * 3.0, time);
       tineGain.gain.setValueAtTime(0.0001, time);
-      tineGain.gain.linearRampToValueAtTime(0.024 * vel, time + 0.005);
-      tineGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.075);
+      tineGain.gain.linearRampToValueAtTime(0.026 * vel, time + 0.005);
+      tineGain.gain.exponentialRampToValueAtTime(0.0004, time + 0.075);
+      tineGain.gain.linearRampToValueAtTime(0.0, time + 0.088);
       tine.connect(tineGain);
       tineGain.connect(panDest);
       bindAutoDisconnect(tine, tineGain);
       tine.start(time);
-      tine.stop(time + 0.09);
+      tine.stop(time + 0.10);
     }
 
     pulseActivity('piano', 0.45 + vel * 0.55);
   }
 
-  // 3. ACOUSTIC HARP / GUITAR — Anchor-sampled Karplus-Strong physical waveguide pluck
+  // 3. ACOUSTIC HARP / GUITAR — Allpass-tuned Karplus-Strong physical waveguide pluck
   function playHarpPluck(midi, time, vel = 0.72, panPos = 0) {
-    if (!isStemAudible('harp') || activeVoices > MAX_ACTIVE_VOICES) return;
+    if (!isStemAudible('harp') || !hasVoiceHeadroom(false)) return;
     const { buf, rate } = getKsAnchor(ksHarpCache, HARP_ANCHORS, midi, false);
     if (!buf) return;
 
@@ -1224,56 +1452,64 @@ export function createMusicEngine() {
     src.buffer = buf;
     src.playbackRate.setValueAtTime(rate, time);
 
+    const maxPlay = Math.max(0.18, Math.min(1.14, buf.duration / rate - 0.015));
     const panDest = pickPanNode(stems.harp.panRack, clamp(panPos, -0.55, 0.55));
     const env = ctx.createGain();
-    const peak = Math.max(0.0005, 0.25 * vel);
+    const peak = Math.max(0.0005, 0.34 * vel);
     env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(peak, time + 0.004);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + 1.15);
+    env.gain.linearRampToValueAtTime(peak, time + 0.005);
+    env.gain.exponentialRampToValueAtTime(0.0004, time + maxPlay);
+    env.gain.linearRampToValueAtTime(0.0, time + maxPlay + 0.015);
 
     src.connect(env);
     env.connect(panDest);
     bindAutoDisconnect(src, env);
     src.start(time);
-    src.stop(time + 1.2);
+    src.stop(time + maxPlay + 0.03);
 
     pulseActivity('harp', 0.4 + vel * 0.6);
   }
 
-  // 4. WARM UPRIGHT / SUB BASS — Single custom PeriodicWave + shared punchy lowpass
+  // 4. WARM UPRIGHT / SUB BASS — Single custom PeriodicWave + private per-note lowpass (ZERO shared-filter pops!)
   function playBassNote(midi, time, durSec, vel = 0.8) {
-    if (!isStemAudible('bass') || activeVoices > MAX_ACTIVE_VOICES) return;
+    if (!isStemAudible('bass') || !hasVoiceHeadroom(false)) return;
     const safeDur = Math.max(0.16, durSec);
     const freq = midiToFreq(midi);
 
-    const openHz = safeFilterFreq(ctx, 500 + vel * 340 + smooth.skimThrill * 220);
-    const closedHz = safeFilterFreq(ctx, 170);
-    bassFilter.frequency.setValueAtTime(openHz, time);
-    bassFilter.frequency.exponentialRampToValueAtTime(closedHz, time + Math.min(0.18, safeDur * 0.6));
+    const openHz = safeFilterFreq(ctx, 480 + vel * 300 + smooth.skimThrill * 180);
+    const closedHz = safeFilterFreq(ctx, 180);
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.Q.value = 0.85;
+    filt.frequency.setValueAtTime(openHz, time);
+    filt.frequency.exponentialRampToValueAtTime(closedHz, time + Math.min(0.18, safeDur * 0.55));
+    filt.connect(stems.bass.input);
 
     const env = ctx.createGain();
-    const peak = Math.max(0.0005, 0.30 * vel);
-    const midTime = Math.min(0.15, safeDur * 0.45);
+    const peak = Math.max(0.0005, 0.25 * vel);
+    const midTime = Math.min(0.16, safeDur * 0.45);
     env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(peak, time + 0.012);
-    env.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.56), time + midTime);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + safeDur);
-    env.connect(bassFilter);
+    env.gain.linearRampToValueAtTime(peak, time + 0.014);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.58), time + midTime);
+    env.gain.exponentialRampToValueAtTime(0.0004, time + safeDur);
+    env.gain.linearRampToValueAtTime(0.0, time + safeDur + 0.018);
+    env.connect(filt);
 
     const osc = ctx.createOscillator();
     osc.setPeriodicWave(waves.bassWave);
     osc.frequency.setValueAtTime(freq, time);
     osc.connect(env);
-    bindAutoDisconnect(osc, env);
+    bindAutoDisconnect(osc, env, filt);
     osc.start(time);
     osc.stop(time + safeDur + 0.04);
 
     pulseActivity('bass', 0.5 + vel * 0.5);
   }
 
-  // 5. ORGANIC BREEZE DRUMS — Pre-rendered acoustic hits through shared pan rack
+  // 5. ORGANIC BREEZE DRUMS — Click-free cosine-polished acoustic hits through shared pan rack
   function playPercHit(kind, time, vel = 0.7, panPos = 0, pitchMul = 1.0) {
-    if (!isStemAudible('drums') || !percBuffers || activeVoices > MAX_ACTIVE_VOICES) return;
+    const isOrnament = kind === 'shaker' || kind === 'hat';
+    if (!isStemAudible('drums') || !percBuffers || !hasVoiceHeadroom(isOrnament)) return;
     const buf = percBuffers[kind];
     if (!buf) return;
 
@@ -1282,7 +1518,7 @@ export function createMusicEngine() {
     src.playbackRate.setValueAtTime(pitchMul, time);
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(Math.max(0.0001, vel * 0.48), time);
+    gain.gain.setValueAtTime(Math.max(0.0001, vel * 0.44), time);
 
     const panDest = pickPanNode(stems.drums.panRack, clamp(panPos, -0.45, 0.45));
     src.connect(gain);
@@ -1295,78 +1531,81 @@ export function createMusicEngine() {
 
   // 6. SKY FLUTE / OCARINA — Breathy woodwind with smooth sustain & delayed vibrato
   function playFluteNote(midi, time, durSec, vel = 0.78, isHarmony = false) {
-    if (!isStemAudible('flute') || activeVoices > MAX_ACTIVE_VOICES) return;
+    if (!isStemAudible('flute') || !hasVoiceHeadroom(isHarmony)) return;
     const safeDur = Math.max(0.14, durSec);
     const freq = midiToFreq(midi);
     const panDest = stems.flute.panRack.nodes[isHarmony ? 1 : 0];
 
     const env = ctx.createGain();
-    const peak = Math.max(0.0005, (isHarmony ? 0.088 : 0.16) * vel);
-    const attack = Math.min(0.08, safeDur * 0.24);
-    const sustainEnd = Math.max(attack + 0.025, safeDur * 0.78);
+    const peak = Math.max(0.0005, (isHarmony ? 0.095 : 0.18) * vel);
+    const attack = Math.min(0.075, safeDur * 0.22);
+    const sustainEnd = Math.max(attack + 0.025, safeDur * 0.80);
     env.gain.setValueAtTime(0.0001, time);
     env.gain.linearRampToValueAtTime(peak, time + attack);
-    env.gain.linearRampToValueAtTime(peak * 0.86, time + sustainEnd);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + safeDur + 0.08);
+    env.gain.linearRampToValueAtTime(peak * 0.88, time + sustainEnd);
+    env.gain.exponentialRampToValueAtTime(0.0004, time + safeDur + 0.075);
+    env.gain.linearRampToValueAtTime(0.0, time + safeDur + 0.095);
     env.connect(panDest);
 
     const osc = ctx.createOscillator();
     osc.setPeriodicWave(waves.fluteWave);
-    osc.frequency.setValueAtTime(freq * 0.992, time);
-    osc.frequency.exponentialRampToValueAtTime(freq, time + 0.045);
+    osc.frequency.setValueAtTime(freq * 0.993, time);
+    osc.frequency.exponentialRampToValueAtTime(freq, time + 0.042);
 
-    if (safeDur > 0.42 && activeVoices < MAX_ACTIVE_VOICES - 4) {
+    if (safeDur > 0.42 && hasVoiceHeadroom(true)) {
       const vib = ctx.createOscillator();
       const vibGain = ctx.createGain();
       vib.type = 'sine';
-      vib.frequency.value = 5.1;
+      vib.frequency.value = 5.0;
       vibGain.gain.setValueAtTime(0.0, time);
       vibGain.gain.linearRampToValueAtTime(0.0, time + 0.16);
-      vibGain.gain.linearRampToValueAtTime(freq * 0.0058, time + 0.42);
+      vibGain.gain.linearRampToValueAtTime(freq * 0.0052, time + 0.42);
       vib.connect(vibGain);
       vibGain.connect(osc.frequency);
       bindAutoDisconnect(vib, vibGain);
       vib.start(time);
-      vib.stop(time + safeDur + 0.09);
+      vib.stop(time + safeDur + 0.10);
     }
 
     osc.connect(env);
     bindAutoDisconnect(osc, env);
     osc.start(time);
-    osc.stop(time + safeDur + 0.11);
+    osc.stop(time + safeDur + 0.12);
 
-    if (!isHarmony && breathNoiseBuf && activeVoices < MAX_ACTIVE_VOICES - 4) {
+    if (!isHarmony && breathNoiseBuf && hasVoiceHeadroom(true)) {
       const chiff = ctx.createBufferSource();
       chiff.buffer = breathNoiseBuf;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = safeFilterFreq(ctx, clamp(freq * 1.9, 900, 4600));
-      bp.Q.value = 3.4;
+      bp.frequency.value = safeFilterFreq(ctx, clamp(freq * 1.9, 900, 4400));
+      bp.Q.value = 3.2;
       const cGain = ctx.createGain();
       cGain.gain.setValueAtTime(0.0001, time);
-      cGain.gain.linearRampToValueAtTime(0.026 * vel, time + 0.016);
-      cGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.085);
+      cGain.gain.linearRampToValueAtTime(0.022 * vel, time + 0.018);
+      cGain.gain.exponentialRampToValueAtTime(0.0004, time + 0.08);
+      cGain.gain.linearRampToValueAtTime(0.0, time + 0.092);
       chiff.connect(bp);
       bp.connect(cGain);
       cGain.connect(panDest);
       bindAutoDisconnect(chiff, bp, cGain);
-      chiff.start(time, Math.random() * 0.16, 0.095);
+      chiff.start(time, Math.random() * 0.14, 0.10);
     }
 
     pulseActivity('flute', 0.45 + vel * 0.55);
   }
 
-  // 7. SLIPSTREAM ARP — Sparkling stereo 16th-note plucks (1 custom wave + shared filter & pan rack)
+  // 7. SLIPSTREAM ARP — Sparkling stereo 16th-note plucks (calibrated level + smooth click-free release)
   function playArpNote(midi, time, vel = 0.7, stepIdx = 0) {
-    if (!isStemAudible('arp') || activeVoices > MAX_ACTIVE_VOICES) return;
+    if (!isStemAudible('arp') || !hasVoiceHeadroom(true)) return;
     const freq = midiToFreq(midi);
     const panDest = pickPanNode(stems.arp.panRack, Math.sin(stepIdx * 0.9) * 0.55);
 
     const env = ctx.createGain();
-    const peak = Math.max(0.0005, 0.14 * vel);
+    const peak = Math.max(0.0005, 0.21 * vel);
     env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(peak, time + 0.006);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + 0.21);
+    env.gain.linearRampToValueAtTime(peak, time + 0.007);
+    env.gain.exponentialRampToValueAtTime(0.0004, time + 0.21);
+    env.gain.linearRampToValueAtTime(0.0, time + 0.225);
     env.connect(panDest);
 
     const osc = ctx.createOscillator();
@@ -1375,64 +1614,98 @@ export function createMusicEngine() {
     osc.connect(env);
     bindAutoDisconnect(osc, env);
     osc.start(time);
-    osc.stop(time + 0.24);
+    osc.stop(time + 0.245);
 
     pulseActivity('arp', 0.45 + vel * 0.55);
   }
 
-  // 8. TAILWIND BRASS — Triumphant warm French-horn fifth swells (only when brass is needed!)
-  function playBrassSwell(chord, time, durSec) {
-    if (!shouldScheduleBrass() || activeVoices > MAX_ACTIVE_VOICES) return;
-    const safeDur = Math.max(0.45, durSec);
+  // 8. TAILWIND BRASS — Cohesive bar-long stereo-split French-horn chord with private per-bar filter (ZERO wah-wah pumping!)
+  function playBrassSwell(chord, time, barDur) {
+    if (!shouldScheduleBrass() || !hasVoiceHeadroom(false)) return;
+    const safeDur = Math.max(0.45, barDur);
     brassPlayingUntil = Math.max(brassPlayingUntil, time + safeDur);
 
-    const peakCutoff = safeFilterFreq(ctx, 2000 + smooth.boost * 850);
-    brassFilter.frequency.setValueAtTime(safeFilterFreq(ctx, 440), time);
-    brassFilter.frequency.exponentialRampToValueAtTime(peakCutoff, time + Math.min(0.24, safeDur * 0.3));
-    brassFilter.frequency.exponentialRampToValueAtTime(safeFilterFreq(ctx, 1100), time + safeDur * 0.85);
+    const xf = Math.min(0.28, safeDur * 0.42);
+    const stopTime = time + safeDur + xf + 0.04;
+
+    // Private per-bar warm horn lowpass so consecutive overlapping bars NEVER snap each other's filter!
+    const barLp = ctx.createBiquadFilter();
+    barLp.type = 'lowpass';
+    barLp.Q.value = 0.85;
+    const peakCutoff = safeFilterFreq(ctx, 1650 + smooth.boost * 520);
+    barLp.frequency.setValueAtTime(safeFilterFreq(ctx, 760), time);
+    barLp.frequency.exponentialRampToValueAtTime(peakCutoff, time + Math.min(0.42, safeDur * 0.34));
+    barLp.frequency.exponentialRampToValueAtTime(safeFilterFreq(ctx, 1280), time + safeDur);
+    barLp.connect(stems.brass.input);
+
+    const hasPanner = typeof ctx.createStereoPanner === 'function';
+    const panL = hasPanner ? ctx.createStereoPanner() : ctx.createGain();
+    if (hasPanner) panL.pan.value = -0.44;
+    panL.connect(barLp);
+
+    const panR = hasPanner ? ctx.createStereoPanner() : ctx.createGain();
+    if (hasPanner) panR.pan.value = 0.44;
+    panR.connect(barLp);
 
     const voices = [chord.bass + 12, chord.fifth + 12, chord.pad[2]];
-    const attackEnd = time + Math.min(0.22, safeDur * 0.28);
-    const sustainEnd = time + Math.max(attackEnd - time + 0.05, safeDur * 0.68);
-    const releaseEnd = time + safeDur * 0.96;
-    const stopTime = time + safeDur + 0.02;
+    const detunePairs = [
+      [-2.0, 1.7],
+      [1.8, -2.1],
+      [-1.6, 2.0],
+    ];
+    const primaryDests = [panL, panR, barLp];
+    const partnerDests = [panR, panL, panR];
 
     for (let i = 0; i < voices.length; i++) {
       const freq = midiToFreq(voices[i]);
-      const panDest = stems.brass.panRack.nodes[i % stems.brass.panRack.nodes.length];
+      const dp = detunePairs[i];
 
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, time);
-      env.gain.linearRampToValueAtTime(0.092, attackEnd);
-      env.gain.linearRampToValueAtTime(0.076, sustainEnd);
-      env.gain.exponentialRampToValueAtTime(0.0001, releaseEnd);
-      env.connect(panDest);
+      const mainEnv = ctx.createGain();
+      mainEnv.gain.value = 0.0;
+      mainEnv.gain.setValueCurveAtTime(BRASS_MAIN_IN, time, xf);
+      mainEnv.gain.setValueCurveAtTime(BRASS_MAIN_OUT, time + safeDur, xf);
+      mainEnv.connect(primaryDests[i]);
 
       const osc1 = ctx.createOscillator();
-      const osc2 = ctx.createOscillator();
       osc1.setPeriodicWave(waves.brassWave);
-      osc2.setPeriodicWave(waves.brassWave);
       osc1.frequency.setValueAtTime(freq, time);
-      osc2.frequency.setValueAtTime(freq, time);
-      osc1.detune.setValueAtTime(-4.5, time);
-      osc2.detune.setValueAtTime(4.5, time);
-
-      osc1.connect(env);
-      osc2.connect(env);
-      bindAutoDisconnect(osc1, env);
-      bindAutoDisconnect(osc2);
+      osc1.detune.setValueAtTime(dp[0], time);
+      osc1.connect(mainEnv);
+      // Disconnect shared per-bar filter & panners cleanly on the first voice's final stop (40ms after gain == 0)
+      if (i === 0) {
+        bindAutoDisconnect(osc1, mainEnv, barLp, panL);
+      } else if (i === 1) {
+        bindAutoDisconnect(osc1, mainEnv, panR);
+      } else {
+        bindAutoDisconnect(osc1, mainEnv);
+      }
       osc1.start(time);
-      osc2.start(time);
       osc1.stop(stopTime);
-      osc2.stop(stopTime);
+
+      if (hasVoiceHeadroom(true)) {
+        const partEnv = ctx.createGain();
+        partEnv.gain.value = 0.0;
+        partEnv.gain.setValueCurveAtTime(BRASS_PARTNER_IN, time, xf);
+        partEnv.gain.setValueCurveAtTime(BRASS_PARTNER_OUT, time + safeDur, xf);
+        partEnv.connect(partnerDests[i]);
+
+        const osc2 = ctx.createOscillator();
+        osc2.setPeriodicWave(waves.brassWave);
+        osc2.frequency.setValueAtTime(freq, time);
+        osc2.detune.setValueAtTime(dp[1], time);
+        osc2.connect(partEnv);
+        bindAutoDisconnect(osc2, partEnv);
+        osc2.start(time);
+        osc2.stop(stopTime);
+      }
     }
 
     pulseActivity('brass', 0.9);
   }
 
-  // 9. BIOME SOLOIST — Morphs authentic instrument timbre per world (click-free, single-osc waves)
+  // 9. BIOME SOLOIST — Morphs authentic instrument timbre per world (level-matched across all 4 biomes!)
   function playBiomeNote(biomeId, midi, time, durSec, vel = 0.74, graceBend = false) {
-    if (!isStemAudible('biome') || activeVoices > MAX_ACTIVE_VOICES) return;
+    if (!isStemAudible('biome') || !hasVoiceHeadroom(false)) return;
     const freq = midiToFreq(midi);
 
     if (biomeId === 'sakura') {
@@ -1446,23 +1719,26 @@ export function createMusicEngine() {
       } else {
         src.playbackRate.setValueAtTime(rate, time);
       }
+      const maxPlay = Math.max(0.18, Math.min(1.06, buf.duration / rate - 0.015));
       const env = ctx.createGain();
-      const peak = Math.max(0.0005, 0.27 * vel);
+      const peak = Math.max(0.0005, 0.42 * vel);
       env.gain.setValueAtTime(0.0001, time);
-      env.gain.linearRampToValueAtTime(peak, time + 0.004);
-      env.gain.exponentialRampToValueAtTime(0.0001, time + 1.08);
+      env.gain.linearRampToValueAtTime(peak, time + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.0004, time + maxPlay);
+      env.gain.linearRampToValueAtTime(0.0, time + maxPlay + 0.015);
       src.connect(env);
       env.connect(stems.biome.panRack.nodes[1]);
       bindAutoDisconnect(src, env);
       src.start(time);
-      src.stop(time + 1.12);
+      src.stop(time + maxPlay + 0.03);
     } else if (biomeId === 'mint') {
-      // Sunlit Tropical Wooden Marimba / Steelpan (1 custom wave instead of 3 oscillators!)
+      // Sunlit Tropical Wooden Marimba / Steelpan
       const env = ctx.createGain();
-      const peak = Math.max(0.0005, 0.19 * vel);
+      const peak = Math.max(0.0005, 0.30 * vel);
       env.gain.setValueAtTime(0.0001, time);
-      env.gain.linearRampToValueAtTime(peak, time + 0.005);
-      env.gain.exponentialRampToValueAtTime(0.0001, time + 0.30);
+      env.gain.linearRampToValueAtTime(peak, time + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.0004, time + 0.33);
+      env.gain.linearRampToValueAtTime(0.0, time + 0.345);
       env.connect(stems.biome.panRack.nodes[0]);
 
       const osc = ctx.createOscillator();
@@ -1471,15 +1747,16 @@ export function createMusicEngine() {
       osc.connect(env);
       bindAutoDisconnect(osc, env);
       osc.start(time);
-      osc.stop(time + 0.33);
+      osc.stop(time + 0.365);
     } else if (biomeId === 'starlight') {
       // Cosmic Kalimba / Shimmering Nocturnal Synth Bell
       const panDest = stems.biome.panRack.nodes[1];
       const env = ctx.createGain();
-      const peak = Math.max(0.0005, 0.15 * vel);
+      const peak = Math.max(0.0005, 0.26 * vel);
       env.gain.setValueAtTime(0.0001, time);
-      env.gain.linearRampToValueAtTime(peak, time + 0.006);
-      env.gain.exponentialRampToValueAtTime(0.0001, time + 0.62);
+      env.gain.linearRampToValueAtTime(peak, time + 0.007);
+      env.gain.exponentialRampToValueAtTime(0.0004, time + 0.62);
+      env.gain.linearRampToValueAtTime(0.0, time + 0.64);
       env.connect(panDest);
 
       const osc = ctx.createOscillator();
@@ -1488,103 +1765,110 @@ export function createMusicEngine() {
       osc.connect(env);
       bindAutoDisconnect(osc, env);
       osc.start(time);
-      osc.stop(time + 0.65);
+      osc.stop(time + 0.66);
 
-      if (activeVoices < MAX_ACTIVE_VOICES - 4) {
+      if (hasVoiceHeadroom(true)) {
         const tine = ctx.createOscillator();
         const tg = ctx.createGain();
         tine.type = 'sine';
         tine.frequency.setValueAtTime(freq * 2.92, time);
         tg.gain.setValueAtTime(0.0001, time);
-        tg.gain.linearRampToValueAtTime(0.036 * vel, time + 0.004);
-        tg.gain.exponentialRampToValueAtTime(0.0001, time + 0.15);
+        tg.gain.linearRampToValueAtTime(0.044 * vel, time + 0.005);
+        tg.gain.exponentialRampToValueAtTime(0.0004, time + 0.15);
+        tg.gain.linearRampToValueAtTime(0.0, time + 0.165);
         tine.connect(tg);
         tg.connect(panDest);
         bindAutoDisconnect(tine, tg);
         tine.start(time);
-        tine.stop(time + 0.17);
+        tine.stop(time + 0.185);
       }
     } else {
       // Cobalt Meadow: Cheerful Folk Tin Whistle
       const d = Math.max(0.16, durSec);
       const env = ctx.createGain();
-      const peak = Math.max(0.0005, 0.115 * vel);
+      const peak = Math.max(0.0005, 0.22 * vel);
       env.gain.setValueAtTime(0.0001, time);
-      env.gain.linearRampToValueAtTime(peak, time + 0.02);
-      env.gain.exponentialRampToValueAtTime(0.0001, time + d + 0.07);
+      env.gain.linearRampToValueAtTime(peak, time + 0.022);
+      env.gain.exponentialRampToValueAtTime(0.0004, time + d + 0.07);
+      env.gain.linearRampToValueAtTime(0.0, time + d + 0.09);
       env.connect(stems.biome.panRack.nodes[1]);
 
       const osc = ctx.createOscillator();
       osc.setPeriodicWave(waves.fluteWave);
-      osc.frequency.setValueAtTime(freq * 1.008, time);
+      osc.frequency.setValueAtTime(freq * 1.007, time);
       osc.frequency.exponentialRampToValueAtTime(freq, time + 0.024);
       osc.connect(env);
       bindAutoDisconnect(osc, env);
       osc.start(time);
-      osc.stop(time + d + 0.09);
+      osc.stop(time + d + 0.11);
     }
 
     pulseActivity('biome', 0.45 + vel * 0.55);
   }
 
-  // 10. CLOUD CHOIR — Ethereal dual-formant vocal pad (gated to cloud/thermal activity + permanent formants!)
+  // 10. CLOUD CHOIR — Ethereal stereo-split legato vocal pad (equal-power crossfade, ZERO beating, ZERO formant snaps!)
   function playCloudChoirBar(chord, time, barDur) {
-    if (!shouldScheduleChoir() || activeVoices > MAX_ACTIVE_VOICES) return;
-    const safeDur = Math.max(0.6, barDur);
+    if (!shouldScheduleChoir() || !hasVoiceHeadroom(false)) return;
+    const safeDur = Math.max(0.45, barDur);
     choirPlayingUntil = Math.max(choirPlayingUntil, time + safeDur);
 
-    // Gentle vowel bloom ("oo" -> "ah" -> "oo") finishing cleanly before next bar downbeat
-    choirF1.frequency.setValueAtTime(safeFilterFreq(ctx, 480), time);
-    choirF1.frequency.linearRampToValueAtTime(safeFilterFreq(ctx, 680), time + safeDur * 0.52);
-    choirF1.frequency.linearRampToValueAtTime(safeFilterFreq(ctx, 500), time + safeDur * 0.94);
-
-    choirF2.frequency.setValueAtTime(safeFilterFreq(ctx, 980), time);
-    choirF2.frequency.linearRampToValueAtTime(safeFilterFreq(ctx, 1300), time + safeDur * 0.52);
-    choirF2.frequency.linearRampToValueAtTime(safeFilterFreq(ctx, 1020), time + safeDur * 0.94);
-
     const choirNotes = [chord.pad[0] + 12, chord.pad[1] + 12, chord.pad[2] + 12];
-    const attackEnd = time + Math.min(0.95, safeDur * 0.42);
-    const sustainEnd = time + Math.max(attackEnd - time + 0.06, safeDur - 0.12);
-    const releaseEnd = time + safeDur + 0.92;
-    const stopTime = releaseEnd + 0.05;
+    const xf = Math.min(0.34, safeDur * 0.42);
+    const stopTime = time + safeDur + xf + 0.04;
+    const rack = stems.choir.panRack.nodes;
+
+    const mainPanIdx = [0, 3, 1];
+    const partPanIdx = [3, 0, 2];
+    const detunePairs = [
+      [-2.5, 2.1],
+      [2.3, -2.0],
+      [-1.9, 2.4],
+    ];
 
     for (let i = 0; i < choirNotes.length; i++) {
       const midi = choirNotes[i] > 78 ? choirNotes[i] - 12 : choirNotes[i];
       const freq = midiToFreq(midi);
-      const panDest = stems.choir.panRack.nodes[i % stems.choir.panRack.nodes.length];
+      const dp = detunePairs[i];
 
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, time);
-      env.gain.linearRampToValueAtTime(0.145, attackEnd);
-      env.gain.linearRampToValueAtTime(0.13, sustainEnd);
-      env.gain.exponentialRampToValueAtTime(0.0001, releaseEnd);
-      env.connect(panDest);
+      const mainEnv = ctx.createGain();
+      mainEnv.gain.value = 0.0;
+      mainEnv.gain.setValueCurveAtTime(CHOIR_MAIN_IN, time, xf);
+      mainEnv.gain.setValueCurveAtTime(CHOIR_MAIN_OUT, time + safeDur, xf);
+      mainEnv.connect(rack[mainPanIdx[i]]);
 
       const oscA = ctx.createOscillator();
-      const oscB = ctx.createOscillator();
       oscA.setPeriodicWave(waves.choirWave);
-      oscB.setPeriodicWave(waves.choirWave);
       oscA.frequency.setValueAtTime(freq, time);
-      oscB.frequency.setValueAtTime(freq, time);
-      oscA.detune.setValueAtTime(-6.0, time);
-      oscB.detune.setValueAtTime(6.0, time);
-
-      oscA.connect(env);
-      oscB.connect(env);
-      bindAutoDisconnect(oscA, env);
-      bindAutoDisconnect(oscB);
+      oscA.detune.setValueAtTime(dp[0], time);
+      oscA.connect(mainEnv);
+      bindAutoDisconnect(oscA, mainEnv);
       oscA.start(time);
-      oscB.start(time);
       oscA.stop(stopTime);
-      oscB.stop(stopTime);
+
+      if (hasVoiceHeadroom(true)) {
+        const partEnv = ctx.createGain();
+        partEnv.gain.value = 0.0;
+        partEnv.gain.setValueCurveAtTime(CHOIR_PARTNER_IN, time, xf);
+        partEnv.gain.setValueCurveAtTime(CHOIR_PARTNER_OUT, time + safeDur, xf);
+        partEnv.connect(rack[partPanIdx[i]]);
+
+        const oscB = ctx.createOscillator();
+        oscB.setPeriodicWave(waves.choirWave);
+        oscB.frequency.setValueAtTime(freq, time);
+        oscB.detune.setValueAtTime(dp[1], time);
+        oscB.connect(partEnv);
+        bindAutoDisconnect(oscB, partEnv);
+        oscB.start(time);
+        oscB.stop(stopTime);
+      }
     }
 
     pulseActivity('choir', 0.92);
   }
 
-  // 11. CLOUD CELESTA & GLASS HARP — Crystalline sky chimes (1 custom bell wave instead of 3 oscs!)
+  // 11. CLOUD CELESTA & GLASS HARP — Crystalline sky chimes
   function playCelestaNote(midi, time, vel = 0.68) {
-    if (!isStemAudible('celesta') || activeVoices > MAX_ACTIVE_VOICES) return;
+    if (!isStemAudible('celesta') || !hasVoiceHeadroom(true)) return;
     const freq = midiToFreq(midi);
     const panDest = pickPanNode(
       stems.celesta.panRack,
@@ -1592,10 +1876,11 @@ export function createMusicEngine() {
     );
 
     const env = ctx.createGain();
-    const peak = Math.max(0.0005, 0.14 * vel);
+    const peak = Math.max(0.0005, 0.175 * vel);
     env.gain.setValueAtTime(0.0001, time);
     env.gain.linearRampToValueAtTime(peak, time + 0.006);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + 1.25);
+    env.gain.exponentialRampToValueAtTime(0.0004, time + 1.24);
+    env.gain.linearRampToValueAtTime(0.0, time + 1.27);
     env.connect(panDest);
 
     const osc = ctx.createOscillator();
@@ -1604,7 +1889,7 @@ export function createMusicEngine() {
     osc.connect(env);
     bindAutoDisconnect(osc, env);
     osc.start(time);
-    osc.stop(time + 1.3);
+    osc.stop(time + 1.30);
 
     pulseActivity('celesta', 0.45 + vel * 0.55);
   }
@@ -1623,9 +1908,11 @@ export function createMusicEngine() {
     const barDur = stepDur * 16;
     if (step === 0) {
       currentBarEndTime = time + barDur;
+      scheduledBars.push({ bar, startTime: time, endTime: time + barDur });
+      if (scheduledBars.length > 6) scheduledBars.shift();
     }
 
-    const swing = step % 2 === 1 ? stepDur * 0.08 : 0;
+    const swing = step % 2 === 1 ? stepDur * 0.07 : 0;
     const t = time + swing;
 
     // --- 1. HORIZON STRINGS ---
@@ -1640,38 +1927,39 @@ export function createMusicEngine() {
         playPianoNote(
           pNotes[i],
           time + i * 0.024,
-          barDur * 0.82,
-          0.56 + (i === pNotes.length - 1 ? 0.14 : 0)
+          barDur * 0.84,
+          0.58 + (i === pNotes.length - 1 ? 0.14 : 0)
         );
       }
-    } else if (step === 6 && (smooth.speedNorm > 0.15 || currentMode === 'home')) {
-      playPianoNote(chord.piano[2], t, stepDur * 5.5, 0.46);
-      playPianoNote(chord.piano[4], t + 0.018, stepDur * 5.5, 0.52);
+    } else if (step === 6 && (smooth.speedNorm > 0.12 || currentMode === 'home')) {
+      playPianoNote(chord.piano[2], t, stepDur * 5.5, 0.48);
+      playPianoNote(chord.piano[4], t + 0.018, stepDur * 5.5, 0.54);
     } else if (step === 8 && smooth.cloudCalm > 0.45) {
-      playPianoNote(chord.piano[4] + 12, t, stepDur * 7.5, 0.44);
+      playPianoNote(chord.piano[4] + 12, t, stepDur * 7.5, 0.46);
     } else if (step === 10) {
-      playPianoNote(chord.piano[1], t, stepDur * 5.0, 0.44);
-      playPianoNote(chord.piano[3], t + 0.018, stepDur * 5.0, 0.50);
+      playPianoNote(chord.piano[1], t, stepDur * 5.0, 0.46);
+      playPianoNote(chord.piano[3], t + 0.018, stepDur * 5.0, 0.52);
     } else if (step === 14 && smooth.speedNorm > 0.35) {
-      playPianoNote(chord.piano[4], t, stepDur * 3.0, 0.42);
+      playPianoNote(chord.piano[4], t, stepDur * 3.0, 0.44);
     }
 
     // --- 3. ACOUSTIC HARP / GUITAR ---
     if (smooth.thermal > 0.2 && step % 2 === 0) {
       const riseIdx = (step / 2) % chord.arp.length;
       const climbOctave = step >= 8 || smooth.thermalHeight > 0.58 ? 12 : 0;
+      const harpNote = Math.min(90, chord.arp[riseIdx] + climbOctave);
       playHarpPluck(
-        chord.arp[riseIdx] + climbOctave,
+        harpNote,
         t,
-        0.52 + smooth.thermal * 0.32,
+        0.54 + smooth.thermal * 0.30,
         Math.sin(step * 0.7) * 0.5
       );
     } else {
       const idx = HARP_ARP_SEQ[step];
       if (idx >= 0) {
         const midi = chord.piano[idx % chord.piano.length];
-        const baseVel = 0.40 + smooth.speedNorm * 0.28;
-        const accent = step === 0 || step === 4 || step === 12 ? baseVel + 0.13 : baseVel;
+        const baseVel = 0.44 + smooth.speedNorm * 0.24;
+        const accent = step === 0 || step === 4 || step === 12 ? baseVel + 0.12 : baseVel;
         playHarpPluck(midi, t, accent, ((step % 4) - 1.5) * 0.22);
       }
     }
@@ -1679,7 +1967,7 @@ export function createMusicEngine() {
     // --- 4. WARM UPRIGHT / SUB BASS ---
     const fastGroove = smooth.speedNorm > 0.48 || smooth.skimThrill > 0.35 || smooth.boost > 0.25;
     if (step === 0) {
-      playBassNote(chord.bass, time, stepDur * (fastGroove ? 5.5 : 7.5), 0.88);
+      playBassNote(chord.bass, time, stepDur * (fastGroove ? 5.5 : 7.5), 0.86);
     } else if (step === 6 && fastGroove) {
       playBassNote(chord.bass, t, stepDur * 2.4, 0.62);
     } else if (step === 8) {
@@ -1694,36 +1982,36 @@ export function createMusicEngine() {
     const dInt = smooth.drumIntensity;
     if (dInt > 0.05) {
       if (step % 2 === 0) {
-        const vel = step % 4 === 0 ? 0.56 : 0.34;
-        playPercHit('shaker', t, vel * clamp(dInt * 1.4, 0.25, 1.0), step % 4 === 0 ? -0.32 : 0.32);
+        const vel = step % 4 === 0 ? 0.56 : 0.36;
+        playPercHit('shaker', t, vel * clamp(dInt * 1.35, 0.28, 1.0), step % 4 === 0 ? -0.32 : 0.32);
       } else if (dInt > 0.58) {
-        playPercHit('shaker', t, 0.22 * dInt, ((step % 4) - 1.5) * 0.22);
+        playPercHit('shaker', t, 0.24 * dInt, ((step % 4) - 1.5) * 0.22);
       }
 
       if (step === 4 || step === 10 || (step === 14 && dInt > 0.45)) {
         playPercHit(
           'rim',
           t,
-          (step === 4 ? 0.44 : 0.32) * clamp(dInt * 1.3, 0.2, 1.0),
+          (step === 4 ? 0.46 : 0.34) * clamp(dInt * 1.25, 0.24, 1.0),
           0.22,
           step === 14 ? 1.08 : 1.0
         );
       }
 
-      if (dInt > 0.26) {
-        const kScale = smoothstep(0.24, 0.58, dInt);
+      if (dInt > 0.24) {
+        const kScale = smoothstep(0.22, 0.56, dInt);
         if (step === 0 || (step === 10 && dInt > 0.40) || (step === 6 && dInt > 0.70)) {
-          playPercHit('kick', time, (step === 0 ? 0.88 : 0.62) * kScale, 0);
+          playPercHit('kick', time, (step === 0 ? 0.84 : 0.60) * kScale, 0);
         }
         if (step === 4 || step === 12) {
           playPercHit('snare', time, 0.60 * kScale, -0.08);
         } else if ((step === 7 || step === 15) && dInt > 0.58) {
-          playPercHit('snare', t, 0.24 * kScale, -0.14, 1.05);
+          playPercHit('snare', t, 0.26 * kScale, -0.14, 1.05);
         }
       }
 
-      if (dInt > 0.54) {
-        const hScale = smoothstep(0.52, 0.85, dInt);
+      if (dInt > 0.52) {
+        const hScale = smoothstep(0.50, 0.84, dInt);
         if (step % 2 === 0 || (dInt > 0.78 && step % 4 === 3)) {
           playPercHit('hat', t, (step % 4 === 2 ? 0.52 : 0.34) * hScale, 0.36, step % 4 === 2 ? 0.96 : 1.04);
         }
@@ -1746,18 +2034,18 @@ export function createMusicEngine() {
     const arpIdx = step % chord.arp.length;
     const playArpNow =
       step % 2 === 0 ||
-      smooth.speedNorm > 0.66 ||
+      smooth.speedNorm > 0.64 ||
       smooth.boost > 0.25 ||
       smooth.streak > 0.6;
     if (playArpNow) {
-      const accent = step % 4 === 0 ? 0.82 : step % 2 === 0 ? 0.64 : 0.48;
+      const accent = step % 4 === 0 ? 0.84 : step % 2 === 0 ? 0.66 : 0.50;
       const octaveLift = smooth.boost > 0.4 && step >= 8 ? 12 : 0;
       playArpNote(chord.arp[arpIdx] + octaveLift, t, accent, step);
     }
 
-    // --- 8. TAILWIND BRASS ---
-    if (step === 0 || step === 8) {
-      playBrassSwell(chord, time, barDur * 0.56);
+    // --- 8. TAILWIND BRASS (once per bar with equal-power legato crossfade — zero 2x/bar wah-wah pump!) ---
+    if (step === 0) {
+      playBrassSwell(chord, time, barDur);
     }
 
     // --- 9. BIOME SOLOIST ---
@@ -1785,7 +2073,7 @@ export function createMusicEngine() {
     }
     if ((smooth.thermal > 0.35 || smooth.waterSkim > 0.45) && step % 4 === 2) {
       const extraNote = chord.chime[(step / 2 + bar) % chord.chime.length] + 12;
-      playCelestaNote(extraNote, t, 0.44);
+      playCelestaNote(extraNote, t, 0.46);
     }
   }
 
@@ -1794,26 +2082,50 @@ export function createMusicEngine() {
     if (typeof document !== 'undefined' && document.hidden) return;
 
     const now = ctx.currentTime;
-    const lookaheadSec = 0.18;
+    const lookaheadSec = 0.26;
     const stepDur = 60 / currentBpm / 4;
+    const totalSteps = CHORD_PROGRESSION.length * 16;
 
-    // Never schedule notes in the past (prevents machine-gun catch-up bursts & onset clicks!)
-    if (nextStepTime < now + 0.008) {
+    // Only recover when genuinely behind currentTime (never skip future steps, and never drop bar-0 pads!)
+    if (nextStepTime < now - 0.005) {
       const lag = now - nextStepTime;
-      if (lag > 0.45) {
-        nextStepTime = now + 0.04;
+      const prevStep = globalStep;
+      const prevBarIdx = Math.floor(prevStep / 16) % CHORD_PROGRESSION.length;
+      if (lag > 0.65) {
+        // Large tab/frame stall: cleanly align to the next musical beat without skipping bar downbeat
+        const stepsToNextBeat = (4 - (globalStep % 4)) % 4;
+        globalStep = (globalStep + stepsToNextBeat) % totalSteps;
+        nextStepTime = now + 0.03;
       } else {
         const skippedSteps = Math.max(1, Math.floor(lag / stepDur));
-        globalStep = (globalStep + skippedSteps) % (CHORD_PROGRESSION.length * 16);
+        globalStep = (globalStep + skippedSteps) % totalSteps;
         nextStepTime = now + 0.025;
+      }
+      const newBarIdx = Math.floor(globalStep / 16) % CHORD_PROGRESSION.length;
+      const newStepInBar = globalStep % 16;
+      const crossedBarStart = newBarIdx !== prevBarIdx || (prevStep % 16 === 0 && newStepInBar > 0);
+      if (crossedBarStart && newStepInBar > 0) {
+        // Guarantee sustained pads never go silent if a WebGL hitch caused step 0 to be skipped!
+        const remDur = (16 - newStepInBar) * stepDur;
+        const padStart = nextStepTime;
+        const chord = CHORD_PROGRESSION[newBarIdx];
+        currentBar = newBarIdx;
+        currentBarEndTime = padStart + remDur;
+        scheduledBars.push({ bar: newBarIdx, startTime: padStart, endTime: padStart + remDur });
+        if (scheduledBars.length > 6) scheduledBars.shift();
+        if (remDur > 0.35) {
+          playStringBar(chord, padStart, remDur);
+          if (shouldScheduleChoir()) playCloudChoirBar(chord, padStart, remDur);
+          if (shouldScheduleBrass()) playBrassSwell(chord, padStart, remDur);
+        }
       }
     }
 
     let safety = 0;
-    while (nextStepTime < now + lookaheadSec && safety < 3) {
+    while (nextStepTime < now + lookaheadSec && safety < 8) {
       scheduleStep(globalStep, nextStepTime);
       nextStepTime += stepDur;
-      globalStep = (globalStep + 1) % (CHORD_PROGRESSION.length * 16);
+      globalStep = (globalStep + 1) % totalSteps;
       safety++;
     }
   }
@@ -1893,14 +2205,14 @@ export function createMusicEngine() {
     }
     const effectiveStreak = streakDecayTimer > 0 ? incomingStreak : 0;
 
-    let rawSpeedNorm = clamp(((state.speed || 26) - 18) / 29, 0, 1);
-    if (state.isBoosting) rawSpeedNorm = Math.min(1, rawSpeedNorm + 0.24);
+    let rawSpeedNorm = clamp(((state.speed || 26) - 16) / 34, 0, 1);
+    if (state.isBoosting) rawSpeedNorm = Math.min(1, rawSpeedNorm + 0.22);
     let rawCloudCalm = clamp(state.cloudFactor || 0, 0, 1);
     let rawInClouds = clamp(state.inCloudBand || 0, 0, 1);
     let rawSkim = state.isSkimming
       ? 1.0
       : mode === 'playing'
-      ? smoothstep(7.8, 2.4, state.altitudeAboveGround ?? 20)
+      ? smoothstep(7.2, 2.2, state.altitudeAboveGround ?? 20)
       : 0;
     let rawWaterSkim = rawSkim * (state.isOverWater ? 1.0 : 0.0);
     let rawThermal = mode === 'playing' ? clamp(state.thermalStrength || 0, 0, 1) : 0;
@@ -1950,29 +2262,26 @@ export function createMusicEngine() {
       rawEnergyHealth = 1;
     }
 
-    const spdRate = rawSpeedNorm > smooth.speedNorm ? 2.8 : 1.15;
+    // Calm, musical smoothing time constants (prevents pitch/speed wobbles from pumping stems up & down!)
+    const spdRate = rawSpeedNorm > smooth.speedNorm ? 0.85 : 0.48;
     smooth.speedNorm += (rawSpeedNorm - smooth.speedNorm) * (1 - Math.exp(-spdRate * dt));
-    smooth.cloudCalm += (rawCloudCalm - smooth.cloudCalm) * (1 - Math.exp(-1.55 * dt));
-    smooth.inCloudBand += (rawInClouds - smooth.inCloudBand) * (1 - Math.exp(-2.0 * dt));
-    smooth.skimThrill += (rawSkim - smooth.skimThrill) * (1 - Math.exp(-3.4 * dt));
-    smooth.waterSkim += (rawWaterSkim - smooth.waterSkim) * (1 - Math.exp(-3.0 * dt));
-    smooth.thermal += (rawThermal - smooth.thermal) * (1 - Math.exp(-2.8 * dt));
-    smooth.thermalHeight += (rawThermalHeight - smooth.thermalHeight) * (1 - Math.exp(-2.4 * dt));
-    smooth.energyHealth += (rawEnergyHealth - smooth.energyHealth) * (1 - Math.exp(-3.5 * dt));
-    smooth.boost += (rawBoost - smooth.boost) * (1 - Math.exp(-5.0 * dt));
-    smooth.finalStretch += (rawFinalStretch - smooth.finalStretch) * (1 - Math.exp(-1.6 * dt));
-    smooth.streak += (rawStreak - smooth.streak) * (1 - Math.exp(-2.0 * dt));
-    smooth.rollWhip = Math.max(0, smooth.rollWhip - dt * 2.4);
-    smooth.clutchBloom = Math.max(0, smooth.clutchBloom - dt * 1.4);
+    smooth.cloudCalm += (rawCloudCalm - smooth.cloudCalm) * (1 - Math.exp(-0.95 * dt));
+    smooth.inCloudBand += (rawInClouds - smooth.inCloudBand) * (1 - Math.exp(-1.15 * dt));
+    smooth.skimThrill += (rawSkim - smooth.skimThrill) * (1 - Math.exp(-1.6 * dt));
+    smooth.waterSkim += (rawWaterSkim - smooth.waterSkim) * (1 - Math.exp(-1.5 * dt));
+    smooth.thermal += (rawThermal - smooth.thermal) * (1 - Math.exp(-1.8 * dt));
+    smooth.thermalHeight += (rawThermalHeight - smooth.thermalHeight) * (1 - Math.exp(-1.6 * dt));
+    smooth.energyHealth += (rawEnergyHealth - smooth.energyHealth) * (1 - Math.exp(-2.5 * dt));
+    smooth.boost += (rawBoost - smooth.boost) * (1 - Math.exp(-2.6 * dt));
+    smooth.finalStretch += (rawFinalStretch - smooth.finalStretch) * (1 - Math.exp(-1.1 * dt));
+    smooth.streak += (rawStreak - smooth.streak) * (1 - Math.exp(-1.2 * dt));
+    smooth.rollWhip = Math.max(0, smooth.rollWhip - dt * 2.2);
+    smooth.clutchBloom = Math.max(0, smooth.clutchBloom - dt * 1.1);
 
-    // Subtle musical tempo breathing (echo stays fixed-time so there is ZERO pitch warble!)
-    const targetBpm =
-      mode === 'playing' || auditionPreset !== 'auto'
-        ? 106 + smooth.speedNorm * 8.0 + smooth.boost * 2.2 - smooth.cloudCalm * 4.5
-        : 105;
-    currentBpm += (targetBpm - currentBpm) * (1 - Math.exp(-1.2 * dt));
+    // Keep tempo locked firmly at 108 BPM so stereo ping-pong echo & shimmer delays always stay crisp on-grid!
+    currentBpm = 108;
 
-    const groundDrive = 1.0 - smooth.cloudCalm * 0.94;
+    const groundDrive = 1.0 - smooth.cloudCalm * 0.90;
     const eh = smooth.energyHealth;
     const isAuditioning = auditionPreset !== 'auto';
 
@@ -1982,60 +2291,61 @@ export function createMusicEngine() {
       }
       smooth.drumIntensity = 0.78;
     } else if (mode === 'home' && !isAuditioning) {
-      stemTargets.strings = 0.64;
-      stemTargets.piano = 0.74;
-      stemTargets.harp = 0.46;
+      stemTargets.strings = 0.68;
+      stemTargets.piano = 0.78;
+      stemTargets.harp = 0.56;
       stemTargets.bass = 0.0;
       stemTargets.drums = 0.0;
       stemTargets.arp = 0.0;
       stemTargets.brass = 0.0;
       stemTargets.flute = 0.0;
-      stemTargets.biome = 0.42;
+      stemTargets.biome = 0.52;
       stemTargets.choir = 0.0;
-      stemTargets.celesta = 0.28;
+      stemTargets.celesta = 0.36;
       smooth.drumIntensity = 0.0;
     } else if (mode === 'victory' && !isAuditioning) {
       stemTargets.strings = 0.78;
       stemTargets.piano = 0.76;
       stemTargets.harp = 0.72;
-      stemTargets.bass = 0.40;
-      stemTargets.drums = 0.34;
-      stemTargets.arp = 0.42;
-      stemTargets.brass = 0.35;
-      stemTargets.flute = 0.74;
-      stemTargets.biome = 0.56;
+      stemTargets.bass = 0.48;
+      stemTargets.drums = 0.38;
+      stemTargets.arp = 0.44;
+      stemTargets.brass = 0.42;
+      stemTargets.flute = 0.78;
+      stemTargets.biome = 0.58;
       stemTargets.choir = 0.52;
       stemTargets.celesta = 0.66;
-      smooth.drumIntensity = 0.36;
+      smooth.drumIntensity = 0.38;
     } else if (mode === 'dead' && !isAuditioning) {
-      stemTargets.strings = 0.48;
-      stemTargets.piano = 0.58;
-      stemTargets.harp = 0.12;
+      stemTargets.strings = 0.52;
+      stemTargets.piano = 0.62;
+      stemTargets.harp = 0.18;
       stemTargets.bass = 0.0;
       stemTargets.drums = 0.0;
       stemTargets.arp = 0.0;
       stemTargets.brass = 0.0;
       stemTargets.flute = 0.0;
       stemTargets.biome = 0.0;
-      stemTargets.choir = 0.16;
-      stemTargets.celesta = 0.14;
+      stemTargets.choir = 0.22;
+      stemTargets.celesta = 0.18;
       smooth.drumIntensity = 0.0;
     } else {
       const sp = smooth.speedNorm;
       const cl = smooth.cloudCalm;
 
-      stemTargets.strings = clamp(0.56 + sp * 0.16 + cl * 0.28, 0, 1);
-      stemTargets.piano = clamp(0.64 + (1 - sp) * 0.14 + cl * 0.22, 0, 1);
+      // Stable cozy foundation with smooth, non-surging energy layering
+      stemTargets.strings = clamp(0.62 + sp * 0.12 + cl * 0.22, 0, 1);
+      stemTargets.piano = clamp(0.68 + (1 - sp) * 0.10 + cl * 0.18, 0, 1);
       stemTargets.harp = clamp(
-        (0.28 + smoothstep(0.06, 0.52, sp) * 0.56 + smooth.thermal * 0.30) *
-          (0.48 + 0.52 * (1 - cl)) *
+        (0.42 + smoothstep(0.05, 0.65, sp) * 0.42 + smooth.thermal * 0.24) *
+          (0.54 + 0.46 * (1 - cl)) *
           (0.35 + 0.65 * eh),
         0,
         1
       );
 
       stemTargets.bass = clamp(
-        (smoothstep(0.14, 0.48, sp) * 0.86 + smooth.skimThrill * 0.24 + smooth.boost * 0.16) *
+        (0.36 + smoothstep(0.10, 0.68, sp) * 0.50 + smooth.skimThrill * 0.14 + smooth.boost * 0.12) *
           groundDrive *
           eh,
         0,
@@ -2043,10 +2353,11 @@ export function createMusicEngine() {
       );
 
       const rawDrum = clamp(
-        (smoothstep(0.24, 0.66, sp) * 0.88 +
-          smooth.skimThrill * 0.28 +
-          smooth.boost * 0.22 +
-          smooth.finalStretch * 0.18) *
+        (0.24 +
+          smoothstep(0.16, 0.72, sp) * 0.62 +
+          smooth.skimThrill * 0.16 +
+          smooth.boost * 0.16 +
+          smooth.finalStretch * 0.14) *
           groundDrive *
           eh,
         0,
@@ -2056,11 +2367,11 @@ export function createMusicEngine() {
       smooth.drumIntensity = rawDrum;
 
       stemTargets.arp = clamp(
-        (smoothstep(0.46, 0.84, sp) * 0.82 +
-          smooth.boost * 0.36 +
-          smooth.streak * 0.22 +
-          smooth.waterSkim * 0.28 +
-          smooth.clutchBloom * 0.35) *
+        (smoothstep(0.38, 0.85, sp) * 0.74 +
+          smooth.boost * 0.30 +
+          smooth.streak * 0.20 +
+          smooth.waterSkim * 0.22 +
+          smooth.clutchBloom * 0.28) *
           groundDrive *
           eh,
         0,
@@ -2068,10 +2379,10 @@ export function createMusicEngine() {
       );
 
       stemTargets.brass = clamp(
-        (smoothstep(0.66, 0.95, sp) * 0.72 +
-          smooth.boost * 0.44 +
-          smooth.finalStretch * 0.56 +
-          smooth.clutchBloom * 0.32) *
+        (smoothstep(0.60, 0.94, sp) * 0.68 +
+          smooth.boost * 0.38 +
+          smooth.finalStretch * 0.48 +
+          smooth.clutchBloom * 0.26) *
           groundDrive *
           eh,
         0,
@@ -2079,40 +2390,41 @@ export function createMusicEngine() {
       );
 
       stemTargets.flute = clamp(
-        (smoothstep(0.26, 0.58, sp) * 0.80 +
-          smooth.streak * 0.20 +
-          smooth.finalStretch * 0.18) *
-          (1.0 - cl * 0.35) *
-          (0.28 + 0.72 * eh),
+        (0.38 +
+          smoothstep(0.18, 0.66, sp) * 0.48 +
+          smooth.streak * 0.14 +
+          smooth.finalStretch * 0.14) *
+          (1.0 - cl * 0.30) *
+          (0.35 + 0.65 * eh),
         0,
         1
       );
 
       stemTargets.biome = clamp(
-        (0.36 + smoothstep(0.10, 0.54, sp) * 0.48 + smooth.waterSkim * 0.18) *
-          (0.42 + 0.58 * (1 - cl * 0.62)) *
-          (0.38 + 0.62 * eh),
+        (0.46 + smoothstep(0.08, 0.62, sp) * 0.38 + smooth.waterSkim * 0.14) *
+          (0.48 + 0.52 * (1 - cl * 0.58)) *
+          (0.40 + 0.60 * eh),
         0,
         1
       );
 
-      const thermalLiftBridge = smooth.thermal * (0.28 + smooth.thermalHeight * 0.42);
+      const thermalLiftBridge = smooth.thermal * (0.28 + smooth.thermalHeight * 0.38);
       stemTargets.choir = clamp(
-        smoothstep(0.14, 0.84, cl) * 0.96 + thermalLiftBridge * 0.72 + smooth.inCloudBand * 0.18,
+        smoothstep(0.14, 0.84, cl) * 0.92 + thermalLiftBridge * 0.66 + smooth.inCloudBand * 0.16,
         0,
         1
       );
       stemTargets.celesta = clamp(
-        smoothstep(0.06, 0.76, cl) * 0.98 +
-          smooth.thermal * (0.42 + smooth.thermalHeight * 0.36) +
-          smooth.waterSkim * 0.28 +
-          smooth.inCloudBand * 0.24,
+        smoothstep(0.06, 0.76, cl) * 0.94 +
+          smooth.thermal * (0.38 + smooth.thermalHeight * 0.34) +
+          smooth.waterSkim * 0.24 +
+          smooth.inCloudBand * 0.22,
         0,
         1
       );
     }
 
-    // Update JS-side stem level smoothers every frame
+    // Smooth cinematic stem faders (eliminates sudden track volume surging during gentle flight!)
     const anySolo = hasAnySolo();
     for (let i = 0; i < STEM_IDS.length; i++) {
       const id = STEM_IDS[i];
@@ -2122,7 +2434,7 @@ export function createMusicEngine() {
       } else if (anySolo) {
         target = manualSolo[id] ? Math.max(0.84, target) : 0;
       }
-      const rate = target > stemLevels[id] ? 3.2 : 2.1;
+      const rate = target > stemLevels[id] ? 1.45 : 0.90;
       stemLevels[id] += (target - stemLevels[id]) * (1 - Math.exp(-rate * dt));
       stemActivity[id] = Math.max(0, stemActivity[id] - dt * 2.4);
     }
@@ -2136,80 +2448,97 @@ export function createMusicEngine() {
 
     computeMoodLabel(mode, smooth);
 
-    // Throttle AudioParam automation writes to ~25 Hz with epsilon deadband (prevents queue bloat!)
+    // Throttle AudioParam automation writes to ~25 Hz with epsilon deadband
     paramAccum += dt;
     const shouldWriteParams = overrideNow !== null || paramAccum >= PARAM_UPDATE_INTERVAL;
     if (shouldWriteParams) {
       paramAccum = 0;
       const now = overrideNow !== null ? overrideNow : ctx.currentTime;
 
-      // Instant mid-bar pad wake-up if Choir or Brass suddenly becomes audible mid-bar
+      // Instant mid-bar pad wake-up using the ACTUAL currently playing bar (not 0.26s lookahead!)
       if (overrideNow === null) {
-        const remBar = currentBarEndTime - now;
-        if (remBar > 0.55 && stemTargets.choir > 0.04 && shouldScheduleChoir() && now > choirPlayingUntil) {
-          playCloudChoirBar(CHORD_PROGRESSION[currentBar], now + 0.02, remBar - 0.04);
-        }
-        if (remBar > 0.55 && stemTargets.brass > 0.06 && shouldScheduleBrass() && now > brassPlayingUntil) {
-          playBrassSwell(CHORD_PROGRESSION[currentBar], now + 0.02, Math.min(1.05, remBar - 0.04));
+        const activeEntry = getActiveBarEntry(now);
+        const activeIdx = activeEntry ? activeEntry.bar : currentBar;
+        const remBar = (activeEntry ? activeEntry.endTime : currentBarEndTime) - now;
+        if (remBar > 0.50) {
+          if (stemTargets.choir > 0.04 && shouldScheduleChoir() && now > choirPlayingUntil) {
+            playCloudChoirBar(CHORD_PROGRESSION[activeIdx], now + 0.02, remBar - 0.03);
+          }
+          if (stemTargets.brass > 0.06 && shouldScheduleBrass() && now > brassPlayingUntil) {
+            playBrassSwell(CHORD_PROGRESSION[activeIdx], now + 0.02, remBar - 0.03);
+          }
         }
       }
 
       for (let i = 0; i < STEM_IDS.length; i++) {
         const id = STEM_IDS[i];
         const st = stems[id];
-        const finalGain = Math.max(0.0001, stemLevels[id] * st.baseGain);
-        if (Math.abs(finalGain - lastStemGainSent[id]) > 0.0012) {
+        const rawGain = stemLevels[id] * st.baseGain;
+        const finalGain = rawGain < 0.0004 ? 0.0 : rawGain;
+        if (Math.abs(finalGain - lastStemGainSent[id]) > 0.0012 || (finalGain === 0 && lastStemGainSent[id] !== 0)) {
           lastStemGainSent[id] = finalGain;
-          st.gain.gain.setTargetAtTime(finalGain, now, 0.08);
+          st.gain.gain.setTargetAtTime(finalGain, now, 0.10);
         }
       }
 
       let targetCutoff = 15500;
       if (mode === 'paused' && !auditionOpenFilter && !isAuditioning) {
-        targetCutoff = 680;
+        targetCutoff = 760;
       } else if (mode === 'dead' && !isAuditioning) {
-        targetCutoff = 1150;
+        targetCutoff = 1250;
       } else if (mode === 'playing' && !isAuditioning) {
         const stallCutoff = 850 + smooth.energyHealth * 14600;
-        const cloudSilk = 15500 - smooth.cloudCalm * 4600;
-        const rollDip = smooth.rollWhip * 9000;
-        targetCutoff = clamp(Math.min(stallCutoff, cloudSilk) - rollDip, 620, 15500);
+        const cloudSilk = 15500 - smooth.cloudCalm * 3800;
+        const rollDip = smooth.rollWhip * 2200;
+        targetCutoff = clamp(Math.min(stallCutoff, cloudSilk) - rollDip, 720, 15500);
       }
       targetCutoff = safeFilterFreq(ctx, targetCutoff);
-      if (Math.abs(targetCutoff - lastMasterCutoff) > 15) {
+      if (Math.abs(targetCutoff - lastMasterCutoff) > 18) {
         lastMasterCutoff = targetCutoff;
-        masterFilter.frequency.setTargetAtTime(targetCutoff, now, 0.11);
+        masterFilter.frequency.setTargetAtTime(targetCutoff, now, 0.14);
       }
 
-      const targetAir = 1.2 + smooth.cloudCalm * 2.8 + smooth.boost * 1.2;
+      const targetAir = 0.9 + smooth.cloudCalm * 2.0 + smooth.boost * 0.9;
       if (Math.abs(targetAir - lastAirGain) > 0.05) {
         lastAirGain = targetAir;
-        airShelf.gain.setTargetAtTime(targetAir, now, 0.18);
+        airShelf.gain.setTargetAtTime(targetAir, now, 0.22);
       }
 
-      const targetCloudRet = 0.24 + smooth.cloudCalm * 0.34 + smooth.thermal * 0.18;
+      const targetCloudRet = 0.20 + smooth.cloudCalm * 0.24 + smooth.thermal * 0.12;
       if (Math.abs(targetCloudRet - lastCloudReturn) > 0.004) {
         lastCloudReturn = targetCloudRet;
-        cloudReturn.gain.setTargetAtTime(targetCloudRet, now, 0.22);
+        cloudReturn.gain.setTargetAtTime(targetCloudRet, now, 0.26);
       }
 
-      const targetCloudFb = 0.35 + smooth.cloudCalm * 0.17 + smooth.thermal * 0.06;
+      const targetCloudFb = 0.22 + smooth.cloudCalm * 0.10 + smooth.thermal * 0.04;
       if (Math.abs(targetCloudFb - lastCloudFb) > 0.005) {
         lastCloudFb = targetCloudFb;
-        cloudFbL.gain.setTargetAtTime(targetCloudFb, now, 0.25);
-        cloudFbR.gain.setTargetAtTime(targetCloudFb * 0.94, now, 0.25);
+        cloudFbL.gain.setTargetAtTime(targetCloudFb, now, 0.28);
+        cloudFbR.gain.setTargetAtTime(targetCloudFb * 0.93, now, 0.28);
       }
 
-      const targetHallRet = 0.26 + smooth.cloudCalm * 0.12;
+      const targetHallRet = 0.25 + smooth.cloudCalm * 0.10;
       if (Math.abs(targetHallRet - lastHallReturn) > 0.004) {
         lastHallReturn = targetHallRet;
-        hallReturn.gain.setTargetAtTime(targetHallRet, now, 0.2);
+        hallReturn.gain.setTargetAtTime(targetHallRet, now, 0.24);
       }
 
-      const targetArpHz = safeFilterFreq(ctx, 2100 + smooth.boost * 1600 + smooth.streak * 900);
+      const targetArpHz = safeFilterFreq(ctx, 2300 + smooth.boost * 1400 + smooth.streak * 750);
       if (Math.abs(targetArpHz - lastArpFilterHz) > 20) {
         lastArpFilterHz = targetArpHz;
-        arpFilter.frequency.setTargetAtTime(targetArpHz, now, 0.12);
+        arpFilter.frequency.setTargetAtTime(targetArpHz, now, 0.14);
+      }
+
+      // Smooth cloud-altitude choir vowel warmth ("oo" -> warm "ah" high above clouds, ZERO bar-boundary snaps!)
+      const targetF1 = safeFilterFreq(ctx, 510 + smooth.cloudCalm * 75);
+      if (Math.abs(targetF1 - lastChoirF1Hz) > 6) {
+        lastChoirF1Hz = targetF1;
+        choirF1.frequency.setTargetAtTime(targetF1, now, 0.45);
+      }
+      const targetF2 = safeFilterFreq(ctx, 1080 + smooth.cloudCalm * 140);
+      if (Math.abs(targetF2 - lastChoirF2Hz) > 8) {
+        lastChoirF2Hz = targetF2;
+        choirF2.frequency.setTargetAtTime(targetF2, now, 0.45);
       }
     }
 
@@ -2221,7 +2550,8 @@ export function createMusicEngine() {
   function triggerCloudBreachBloom() {
     if (!initialized || suspended || !ctx || ctx.state !== 'running') return;
     const now = ctx.currentTime + 0.02;
-    const chord = CHORD_PROGRESSION[currentBar];
+    const barIdx = getActiveBarIndex(now);
+    const chord = CHORD_PROGRESSION[barIdx] || CHORD_PROGRESSION[0];
     const notes = [chord.chime[0] + 12, chord.chime[2] + 12, chord.chime[4] + 12, chord.chime[5] + 12];
     for (let i = 0; i < notes.length; i++) {
       playCelestaNote(notes[i], now + i * 0.09, 0.68 - i * 0.06);
@@ -2230,48 +2560,52 @@ export function createMusicEngine() {
 
   function triggerBarrelRollFlourish(dir = 1) {
     if (!initialized || suspended || !ctx || ctx.state !== 'running') return;
-    smooth.rollWhip = 0.72;
+    smooth.rollWhip = 0.65;
     const now = ctx.currentTime + 0.015;
-    const chord = CHORD_PROGRESSION[currentBar];
+    const barIdx = getActiveBarIndex(now);
+    const chord = CHORD_PROGRESSION[barIdx] || CHORD_PROGRESSION[0];
     const arp = chord.arp;
     for (let i = 0; i < 3; i++) {
       const idx = dir < 0 ? 2 - i : i;
-      playHarpPluck(arp[idx] + 12, now + i * 0.048, 0.58, dir * (i - 1) * 0.35);
+      playHarpPluck(arp[idx] + 12, now + i * 0.048, 0.56, dir * (i - 1) * 0.35);
     }
     if (smooth.drumIntensity > 0.2) {
-      playPercHit('rim', now, 0.48, -dir * 0.3, 1.06);
-      playPercHit('shaker', now + 0.06, 0.42, dir * 0.35);
+      playPercHit('rim', now, 0.46, -dir * 0.3, 1.06);
+      playPercHit('shaker', now + 0.06, 0.40, dir * 0.35);
     }
   }
 
   function triggerClutchDropIn() {
     if (!initialized || suspended || !ctx || ctx.state !== 'running') return;
     smooth.clutchBloom = 1.0;
-    const now = ctx.currentTime + 0.01;
-    const chord = CHORD_PROGRESSION[currentBar];
-    playPercHit('kick', now, 0.88, 0);
-    playPercHit('hat', now, 0.64, 0.25, 0.95);
-    playHarpPluck(chord.arp[0], now, 0.74, -0.3);
-    playHarpPluck(chord.arp[2], now + 0.05, 0.74, 0.3);
-    playHarpPluck(chord.arp[4], now + 0.1, 0.78, 0.0);
+    const now = ctx.currentTime + 0.015;
+    const barIdx = getActiveBarIndex(now);
+    const chord = CHORD_PROGRESSION[barIdx] || CHORD_PROGRESSION[0];
+    playPercHit('kick', now, 0.84, 0);
+    playPercHit('hat', now, 0.60, 0.25, 0.95);
+    playHarpPluck(chord.arp[0], now, 0.70, -0.3);
+    playHarpPluck(chord.arp[2], now + 0.05, 0.70, 0.3);
+    playHarpPluck(chord.arp[4], now + 0.1, 0.74, 0.0);
   }
 
   /**
-   * Returns precomputed chord frequencies (Hz) — zero allocations per call!
+   * Returns precomputed chord frequencies (Hz) for the actual playing bar — zero allocations per call!
    */
   function getActiveChordFrequencies() {
-    const chord = CHORD_PROGRESSION[currentBar] || CHORD_PROGRESSION[0];
+    const barIdx = ctx ? getActiveBarIndex(ctx.currentTime) : currentBar;
+    const chord = CHORD_PROGRESSION[barIdx] || CHORD_PROGRESSION[0];
     return chord.chimeFreqs;
   }
 
   function getActiveChordName() {
-    const chord = CHORD_PROGRESSION[currentBar] || CHORD_PROGRESSION[0];
+    const barIdx = ctx ? getActiveBarIndex(ctx.currentTime) : currentBar;
+    const chord = CHORD_PROGRESSION[barIdx] || CHORD_PROGRESSION[0];
     return chord.name;
   }
 
   function setMusicVolume(v) {
     musicVolume = clamp(Number(v) || 0, 0, 1);
-    const scaled = Math.max(0.0001, musicVolume * MUSIC_MAKEUP_GAIN);
+    const scaled = musicVolume <= 0.0005 ? 0.0 : musicVolume * MUSIC_MAKEUP_GAIN;
     if (musicOutGain && ctx && ctx.state === 'running') {
       musicOutGain.gain.setTargetAtTime(scaled, ctx.currentTime, 0.06);
     } else if (musicOutGain) {
@@ -2319,12 +2653,13 @@ export function createMusicEngine() {
   }
 
   function getSnapshot() {
-    const chord = CHORD_PROGRESSION[currentBar] || CHORD_PROGRESSION[0];
+    const barIdx = ctx ? getActiveBarIndex(ctx.currentTime) : currentBar;
+    const chord = CHORD_PROGRESSION[barIdx] || CHORD_PROGRESSION[0];
     snapshot.moodTag = currentMoodTag;
     snapshot.moodAccent = currentMoodAccent;
     snapshot.chordName = chord.name;
     snapshot.bpm = Math.round(currentBpm);
-    snapshot.bar = currentBar;
+    snapshot.bar = barIdx;
     snapshot.beat = Math.floor((globalStep % 16) / 4);
     snapshot.speedNorm = smooth.speedNorm;
     snapshot.cloudCalm = smooth.cloudCalm;
@@ -2346,6 +2681,7 @@ export function createMusicEngine() {
     try {
       if (musicOutGain) musicOutGain.disconnect();
     } catch {}
+    scheduledBars.length = 0;
     ksHarpCache.clear();
     ksKotoCache.clear();
     initialized = false;
@@ -2354,20 +2690,25 @@ export function createMusicEngine() {
 
   function scheduleOffline(totalSeconds, stateFn) {
     if (!initialized || !ctx) return;
-    let t = 0.04;
-    let stepIdx = 0;
-    const dt = 0.05;
-    let simTime = 0;
-    while (simTime < totalSeconds) {
-      const st = typeof stateFn === 'function' ? stateFn(simTime) : stateFn;
-      update(dt, st, simTime);
-      while (t <= simTime + dt && t < totalSeconds) {
-        const stepDur = 60 / currentBpm / 4;
-        scheduleStep(stepIdx, t);
-        t += stepDur;
-        stepIdx = (stepIdx + 1) % (CHORD_PROGRESSION.length * 16);
+    isOfflineScheduling = true;
+    try {
+      let t = 0.04;
+      let stepIdx = 0;
+      const dt = 0.05;
+      let simTime = 0;
+      while (simTime < totalSeconds) {
+        const st = typeof stateFn === 'function' ? stateFn(simTime) : stateFn;
+        update(dt, st, simTime);
+        while (t <= simTime + dt && t < totalSeconds) {
+          const stepDur = 60 / currentBpm / 4;
+          scheduleStep(stepIdx, t);
+          t += stepDur;
+          stepIdx = (stepIdx + 1) % (CHORD_PROGRESSION.length * 16);
+        }
+        simTime += dt;
       }
-      simTime += dt;
+    } finally {
+      isOfflineScheduling = false;
     }
   }
 

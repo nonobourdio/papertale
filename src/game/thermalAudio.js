@@ -36,12 +36,14 @@ function onePoleAlpha(cutoffHz, sampleRate) {
 
 /**
  * Generates a seamless, click-free, sample-rate-invariant stereo warm pink-tinted noise buffer.
+ * Warms up filter poles before recording so the loop seam is 100% spectrally uniform.
  */
-function createSeamlessWindNoise(ctx, durationSec = 2.4) {
+function createSeamlessWindNoise(ctx, durationSec = 3.2) {
   const sr = ctx.sampleRate;
   const len = Math.max(512, Math.floor(sr * durationSec));
-  const fadeSamples = Math.min(Math.floor(len * 0.25), Math.floor(sr * 0.12));
+  const fadeSamples = Math.min(Math.floor(len * 0.25), Math.floor(sr * 0.16));
   const totalGen = len + fadeSamples;
+  const warmupSamples = Math.floor(sr * 0.35);
   const buf = ctx.createBuffer(2, len, sr);
 
   let seed = 88421 | 0;
@@ -63,7 +65,7 @@ function createSeamlessWindNoise(ctx, durationSec = 2.4) {
     let dcIn = 0;
     let dcOut = 0;
 
-    for (let i = 0; i < totalGen; i++) {
+    for (let i = 0; i < warmupSamples + totalGen; i++) {
       seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
       const white = seed * INV_I32;
       b0 += a0 * (white - b0);
@@ -73,7 +75,9 @@ function createSeamlessWindNoise(ctx, durationSec = 2.4) {
       const pink = (b0 * 1.15 + b1 * 0.95 + b2 * 0.62 + b3 * 0.34 + white * 0.04) * 0.52;
       dcOut = dcR * (dcOut + pink - dcIn);
       dcIn = pink;
-      raw[i] = dcOut;
+      if (i >= warmupSamples) {
+        raw[i - warmupSamples] = dcOut;
+      }
     }
 
     const out = buf.getChannelData(ch);
@@ -94,11 +98,12 @@ function createSeamlessWindNoise(ctx, durationSec = 2.4) {
 /**
  * Generates a crisp, sample-rate-invariant cotton-paper rustle noise buffer for wing-lift flutter.
  */
-function createPaperRustleNoise(ctx, durationSec = 1.8) {
+function createPaperRustleNoise(ctx, durationSec = 2.6) {
   const sr = ctx.sampleRate;
   const len = Math.max(512, Math.floor(sr * durationSec));
-  const fadeSamples = Math.min(Math.floor(len * 0.25), Math.floor(sr * 0.08));
+  const fadeSamples = Math.min(Math.floor(len * 0.25), Math.floor(sr * 0.12));
   const totalGen = len + fadeSamples;
+  const warmupSamples = Math.floor(sr * 0.25);
   const buf = ctx.createBuffer(1, len, sr);
   const raw = new Float32Array(totalGen);
 
@@ -106,18 +111,20 @@ function createPaperRustleNoise(ctx, durationSec = 1.8) {
   const INV_I32 = 4.656612873077393e-10;
 
   const hpR = Math.exp((-2 * Math.PI * 1200) / sr);
-  const lpA = onePoleAlpha(6200, sr);
+  const lpA = onePoleAlpha(5600, sr);
   let hpIn = 0;
   let hpOut = 0;
   let lpOut = 0;
 
-  for (let i = 0; i < totalGen; i++) {
+  for (let i = 0; i < warmupSamples + totalGen; i++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
     const w = seed * INV_I32;
     hpOut = hpR * (hpOut + w - hpIn);
     hpIn = w;
     lpOut += lpA * (hpOut - lpOut);
-    raw[i] = lpOut * 0.65;
+    if (i >= warmupSamples) {
+      raw[i - warmupSamples] = lpOut * 0.65;
+    }
   }
 
   const out = buf.getChannelData(0);
@@ -148,12 +155,14 @@ export function createThermalAudioEngine() {
   let paperNoiseBuf = null;
   let airyWave = null;
   let masterBus = null;
+  let rigGate = null;
+  let sleepFadeTimer = null;
   let bufferWarmTimer = null;
 
   function ensureBuffers() {
     if (!ctx || disposed) return false;
-    if (!windNoiseBuf) windNoiseBuf = createSeamlessWindNoise(ctx, 2.0);
-    if (!paperNoiseBuf) paperNoiseBuf = createPaperRustleNoise(ctx, 2.0);
+    if (!windNoiseBuf) windNoiseBuf = createSeamlessWindNoise(ctx, 3.2);
+    if (!paperNoiseBuf) paperNoiseBuf = createPaperRustleNoise(ctx, 2.6);
     return true;
   }
 
@@ -239,11 +248,30 @@ export function createThermalAudioEngine() {
     };
   }
 
+  function clearSleepTimer() {
+    if (sleepFadeTimer !== null) {
+      clearTimeout(sleepFadeTimer);
+      sleepFadeTimer = null;
+    }
+  }
+
   function wakeContinuousLayers(now) {
-    if (rigActive || !ctx || !initialized || disposed) return;
+    if (!ctx || !initialized || disposed) return;
+    clearSleepTimer();
+    if (rigActive) {
+      if (rigGate) {
+        rigGate.gain.setTargetAtTime(1.0, now, 0.025);
+      }
+      return;
+    }
     if (!ensureBuffers()) return;
     rigActive = true;
     idleTimer = 0;
+
+    rigGate = ctx.createGain();
+    rigGate.gain.setValueAtTime(0.0, now);
+    rigGate.gain.linearRampToValueAtTime(1.0, now + 0.04);
+    rigGate.connect(masterBus);
 
     // Layer 1: Deep Warm Updraft Column Cushion
     bedSrc = ctx.createBufferSource();
@@ -262,10 +290,10 @@ export function createThermalAudioEngine() {
     bedSrc.connect(bedFilter);
     bedFilter.connect(bedGain);
     bedGain.connect(bedPan);
-    bedPan.connect(masterBus);
+    bedPan.connect(rigGate);
     bedSrc.start(now);
 
-    // Layer 2: Dual 360° Swirling Vortex Wind Ribbons
+    // Layer 2: Dual 360° Swirling Vortex Wind Ribbons (dry stereo — NEVER routed to echoBus so zero metallic comb flanging!)
     vSrcA = ctx.createBufferSource();
     vSrcA.buffer = windNoiseBuf;
     vSrcA.loop = true;
@@ -273,7 +301,7 @@ export function createThermalAudioEngine() {
     vortexAFilter = ctx.createBiquadFilter();
     vortexAFilter.type = 'bandpass';
     vortexAFilter.frequency.value = safeFilterFreq(ctx, 360);
-    vortexAFilter.Q.value = 1.75;
+    vortexAFilter.Q.value = 1.65;
 
     vortexAGain = ctx.createGain();
     vortexAGain.gain.setValueAtTime(0.0001, now);
@@ -282,8 +310,7 @@ export function createThermalAudioEngine() {
     vSrcA.connect(vortexAFilter);
     vortexAFilter.connect(vortexAGain);
     vortexAGain.connect(vortexAPan);
-    vortexAPan.connect(masterBus);
-    if (echoBus) vortexAPan.connect(echoBus);
+    vortexAPan.connect(rigGate);
     vSrcA.start(now, 0.35);
 
     vSrcB = ctx.createBufferSource();
@@ -293,7 +320,7 @@ export function createThermalAudioEngine() {
     vortexBFilter = ctx.createBiquadFilter();
     vortexBFilter.type = 'bandpass';
     vortexBFilter.frequency.value = safeFilterFreq(ctx, 580);
-    vortexBFilter.Q.value = 2.0;
+    vortexBFilter.Q.value = 1.85;
 
     vortexBGain = ctx.createGain();
     vortexBGain.gain.setValueAtTime(0.0001, now);
@@ -302,9 +329,8 @@ export function createThermalAudioEngine() {
     vSrcB.connect(vortexBFilter);
     vortexBFilter.connect(vortexBGain);
     vortexBGain.connect(vortexBPan);
-    vortexBPan.connect(masterBus);
-    if (echoBus) vortexBPan.connect(echoBus);
-    vSrcB.start(now, 1.0);
+    vortexBPan.connect(rigGate);
+    vSrcB.start(now, 1.45);
 
     // Layer 3: Origami Paper-Wing Lift Flutter
     fSrc = ctx.createBufferSource();
@@ -334,10 +360,10 @@ export function createThermalAudioEngine() {
     fSrc.connect(flutterFilter);
     flutterFilter.connect(flutterModGain);
     flutterModGain.connect(flutterGain);
-    flutterGain.connect(masterBus);
+    flutterGain.connect(rigGate);
     fSrc.start(now);
 
-    // Layer 4: Soft Warm Harmonic Halo
+    // Layer 4: Soft Warm Harmonic Halo (musical harmonic layer routed through rigGate + optional shimmer echo)
     aeolianOsc1 = ctx.createOscillator();
     aeolianOsc1.setPeriodicWave(airyWave);
     aeolianOsc1.frequency.value = 293.66;
@@ -363,14 +389,15 @@ export function createThermalAudioEngine() {
     osc2SubGain.connect(aeolianFilter);
     aeolianFilter.connect(aeolianGain);
     aeolianGain.connect(aeolianPan);
-    aeolianPan.connect(masterBus);
+    aeolianPan.connect(rigGate);
     if (echoBus) aeolianPan.connect(echoBus);
 
     aeolianOsc1.start(now);
     aeolianOsc2.start(now);
   }
 
-  function sleepContinuousLayers() {
+  function teardownContinuousLayers() {
+    clearSleepTimer();
     if (!rigActive) return;
     rigActive = false;
 
@@ -384,6 +411,7 @@ export function createThermalAudioEngine() {
     }
 
     const nodes = [
+      rigGate,
       bedFilter, bedGain, bedPan,
       vortexAFilter, vortexAGain, vortexAPan,
       vortexBFilter, vortexBGain, vortexBPan,
@@ -396,11 +424,40 @@ export function createThermalAudioEngine() {
       }
     }
 
+    rigGate = null;
     bedSrc = bedFilter = bedGain = bedPan = null;
     vSrcA = vortexAFilter = vortexAGain = vortexAPan = null;
     vSrcB = vortexBFilter = vortexBGain = vortexBPan = null;
     fSrc = flutterFilter = flutterGain = flutterModGain = flutterLfo = flutterLfoDepth = null;
     aeolianOsc1 = aeolianOsc2 = osc2SubGain = aeolianFilter = aeolianGain = aeolianPan = null;
+  }
+
+  function sleepContinuousLayers(immediate = false) {
+    if (!rigActive) return;
+    clearSleepTimer();
+    if (immediate || !ctx || ctx.state !== 'running' || !rigGate) {
+      teardownContinuousLayers();
+      return;
+    }
+    // Smooth 30ms gate fade before stopping continuous sources (zero mute/pause pop!)
+    const now = ctx.currentTime;
+    try {
+      if (typeof rigGate.gain.cancelAndHoldAtTime === 'function') {
+        rigGate.gain.cancelAndHoldAtTime(now);
+      } else {
+        const cur = rigGate.gain.value;
+        rigGate.gain.cancelScheduledValues(now);
+        rigGate.gain.setValueAtTime(cur, now);
+      }
+      rigGate.gain.linearRampToValueAtTime(0.0, now + 0.03);
+    } catch {
+      teardownContinuousLayers();
+      return;
+    }
+    sleepFadeTimer = setTimeout(() => {
+      sleepFadeTimer = null;
+      teardownContinuousLayers();
+    }, 45);
   }
 
   function init(
@@ -422,20 +479,20 @@ export function createThermalAudioEngine() {
     const aeolianImag = new Float32Array([0, 1.0, 0.14, 0.03, 0.008]);
     airyWave = ctx.createPeriodicWave(aeolianReal, aeolianImag, { disableNormalization: false });
 
-    // Calibrated headroom so thermal layers sit warmly inside the mix without clipping sfxGain
+    // Calibrated headroom so thermal layers sit warmly inside the mix without hitting masterLimiter
     masterBus = ctx.createGain();
-    masterBus.gain.value = 1.45;
+    masterBus.gain.value = 0.92;
     masterBus.connect(destOut);
 
     // Pre-build thermal noise buffers off the click frame so first-tap launch stays 60 FPS smooth
     bufferWarmTimer = setTimeout(() => {
       bufferWarmTimer = null;
       if (ctx && !disposed && !windNoiseBuf) {
-        windNoiseBuf = createSeamlessWindNoise(ctx, 2.0);
+        windNoiseBuf = createSeamlessWindNoise(ctx, 3.2);
         bufferWarmTimer = setTimeout(() => {
           bufferWarmTimer = null;
           if (ctx && !disposed && !paperNoiseBuf) {
-            paperNoiseBuf = createPaperRustleNoise(ctx, 2.0);
+            paperNoiseBuf = createPaperRustleNoise(ctx, 2.6);
           }
         }, 60);
       }
@@ -463,7 +520,8 @@ export function createThermalAudioEngine() {
    */
   function triggerAirChime(freq, amp, decay, delayOffset = 0, panPos = 0, timeOverride = null) {
     if (!canEmitAudio(timeOverride) || activeOneShots >= MAX_ONE_SHOTS) return;
-    const now = (timeOverride !== null ? timeOverride : ctx.currentTime) + delayOffset;
+    const baseNow = timeOverride !== null ? timeOverride : ctx.currentTime + 0.008;
+    const now = baseNow + delayOffset;
     const safeDecay = Math.max(0.12, decay);
     const safeAmp = Math.max(0.0005, amp);
 
@@ -474,7 +532,8 @@ export function createThermalAudioEngine() {
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, now);
     env.gain.linearRampToValueAtTime(safeAmp, now + 0.028);
-    env.gain.exponentialRampToValueAtTime(0.0001, now + safeDecay);
+    env.gain.exponentialRampToValueAtTime(0.0004, now + safeDecay);
+    env.gain.linearRampToValueAtTime(0.0, now + safeDecay + 0.018);
     env.connect(pan);
 
     const osc = ctx.createOscillator();
@@ -492,8 +551,9 @@ export function createThermalAudioEngine() {
       over.type = 'sine';
       over.frequency.setValueAtTime(freq * 2.0, now);
       oGain.gain.setValueAtTime(0.0001, now);
-      oGain.gain.linearRampToValueAtTime(safeAmp * 0.26, now + 0.014);
-      oGain.gain.exponentialRampToValueAtTime(0.0001, now + safeDecay * 0.42);
+      oGain.gain.linearRampToValueAtTime(safeAmp * 0.24, now + 0.014);
+      oGain.gain.exponentialRampToValueAtTime(0.0004, now + safeDecay * 0.42);
+      oGain.gain.linearRampToValueAtTime(0.0, now + safeDecay * 0.42 + 0.015);
       over.connect(oGain);
       oGain.connect(pan);
       bindAutoDisconnect(over, oGain);
@@ -508,7 +568,7 @@ export function createThermalAudioEngine() {
   function triggerEntryCatch(heightRatio, panPos, timeOverride = null) {
     if (!canEmitAudio(timeOverride)) return;
     ensureBuffers();
-    const now = timeOverride !== null ? timeOverride : ctx.currentTime;
+    const now = timeOverride !== null ? timeOverride : ctx.currentTime + 0.008;
 
     if (windNoiseBuf && activeOneShots < MAX_ONE_SHOTS) {
       const src = ctx.createBufferSource();
@@ -522,8 +582,9 @@ export function createThermalAudioEngine() {
 
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.0001, now);
-      env.gain.linearRampToValueAtTime(0.24, now + 0.10);
-      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.74);
+      env.gain.linearRampToValueAtTime(0.22, now + 0.10);
+      env.gain.exponentialRampToValueAtTime(0.0004, now + 0.74);
+      env.gain.linearRampToValueAtTime(0.0, now + 0.76);
 
       const pan = createSafePan(clamp(panPos * 0.5, -0.5, 0.5));
       src.connect(filt);
@@ -531,7 +592,7 @@ export function createThermalAudioEngine() {
       env.connect(pan);
       pan.connect(masterBus);
       bindAutoDisconnect(src, filt, env, pan);
-      src.start(now, Math.random() * 1.1, 0.76);
+      src.start(now, Math.random() * Math.max(0.1, windNoiseBuf.duration - 0.85), 0.78);
     }
 
     if (paperNoiseBuf && activeOneShots < MAX_ONE_SHOTS) {
@@ -545,21 +606,22 @@ export function createThermalAudioEngine() {
 
       const pEnv = ctx.createGain();
       pEnv.gain.setValueAtTime(0.0001, now);
-      pEnv.gain.linearRampToValueAtTime(0.062, now + 0.04);
-      pEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      pEnv.gain.linearRampToValueAtTime(0.058, now + 0.04);
+      pEnv.gain.exponentialRampToValueAtTime(0.0004, now + 0.24);
+      pEnv.gain.linearRampToValueAtTime(0.0, now + 0.26);
 
       pSrc.connect(pFilt);
       pFilt.connect(pEnv);
       pEnv.connect(masterBus);
       bindAutoDisconnect(pSrc, pFilt, pEnv);
-      pSrc.start(now, Math.random() * 0.7, 0.26);
+      pSrc.start(now, Math.random() * Math.max(0.1, paperNoiseBuf.duration - 0.35), 0.28);
     }
 
     const pool = fetchChordPool();
     const baseIdx = Math.min(pool.length - 3, Math.floor(heightRatio * 2));
-    triggerAirChime(pool[baseIdx], 0.072, 0.84, 0.0, -0.32, now);
-    triggerAirChime(pool[baseIdx + 1], 0.068, 0.92, 0.072, 0.0, now);
-    triggerAirChime(pool[baseIdx + 2], 0.076, 1.12, 0.145, 0.32, now);
+    triggerAirChime(pool[baseIdx], 0.068, 0.84, 0.0, -0.32, now);
+    triggerAirChime(pool[baseIdx + 1], 0.064, 0.92, 0.072, 0.0, now);
+    triggerAirChime(pool[baseIdx + 2], 0.072, 1.12, 0.145, 0.32, now);
   }
 
   /**
@@ -568,7 +630,7 @@ export function createThermalAudioEngine() {
   function triggerApexLaunch(climbedHigh, timeOverride = null) {
     if (!canEmitAudio(timeOverride)) return;
     ensureBuffers();
-    const now = timeOverride !== null ? timeOverride : ctx.currentTime;
+    const now = timeOverride !== null ? timeOverride : ctx.currentTime + 0.008;
 
     if (windNoiseBuf && activeOneShots < MAX_ONE_SHOTS) {
       const src = ctx.createBufferSource();
@@ -581,14 +643,15 @@ export function createThermalAudioEngine() {
 
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.0001, now);
-      env.gain.linearRampToValueAtTime(climbedHigh ? 0.18 : 0.085, now + 0.045);
-      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.46);
+      env.gain.linearRampToValueAtTime(climbedHigh ? 0.17 : 0.08, now + 0.045);
+      env.gain.exponentialRampToValueAtTime(0.0004, now + 0.46);
+      env.gain.linearRampToValueAtTime(0.0, now + 0.48);
 
       src.connect(filt);
       filt.connect(env);
       env.connect(masterBus);
       bindAutoDisconnect(src, filt, env);
-      src.start(now, Math.random() * 1.1, 0.50);
+      src.start(now, Math.random() * Math.max(0.1, windNoiseBuf.duration - 0.6), 0.50);
     }
 
     if (climbedHigh) {
@@ -596,19 +659,19 @@ export function createThermalAudioEngine() {
       const topA = pool[Math.max(0, pool.length - 3)];
       const topB = pool[Math.max(0, pool.length - 2)];
       const topC = pool[pool.length - 1];
-      triggerAirChime(topA, 0.072, 1.18, 0.0, -0.38, now);
-      triggerAirChime(topB, 0.076, 1.32, 0.06, 0.38, now);
-      triggerAirChime(topC * 2.0, 0.052, 1.45, 0.125, 0.0, now);
+      triggerAirChime(topA, 0.068, 1.18, 0.0, -0.38, now);
+      triggerAirChime(topB, 0.072, 1.32, 0.06, 0.38, now);
+      triggerAirChime(topC * 2.0, 0.048, 1.45, 0.125, 0.0, now);
     }
   }
 
-  function sleepNow() {
+  function sleepNow(immediate = false) {
     smoothStrength = 0;
     smoothProximity = 0;
     wasInside = false;
     rideDuration = 0;
     peakStrengthInRide = 0;
-    sleepContinuousLayers();
+    sleepContinuousLayers(immediate);
   }
 
   /**
@@ -633,7 +696,7 @@ export function createThermalAudioEngine() {
       return;
     }
 
-    if (hasActivity && !rigActive) {
+    if (hasActivity && (!rigActive || sleepFadeTimer !== null)) {
       wakeContinuousLayers(now);
     }
 
@@ -659,7 +722,7 @@ export function createThermalAudioEngine() {
       rideStartY = playerY;
       if (enterCooldown <= 0) {
         enterCooldown = 0.65;
-        triggerEntryCatch(rawHeight, rawPan, now);
+        triggerEntryCatch(rawHeight, rawPan, overrideNow !== null ? now : null);
       }
     } else if (isInsideNow) {
       rideDuration += dt;
@@ -669,7 +732,7 @@ export function createThermalAudioEngine() {
       if (isPlaying && peakStrengthInRide > 0.35 && rideDuration > 0.28 && exitCooldown <= 0) {
         exitCooldown = 0.7;
         const bigClimb = smoothHeight > 0.58 || climbedMeters > 9.0;
-        triggerApexLaunch(bigClimb, now);
+        triggerApexLaunch(bigClimb, overrideNow !== null ? now : null);
       }
       rideDuration = 0;
       peakStrengthInRide = 0;
@@ -680,14 +743,14 @@ export function createThermalAudioEngine() {
     if (!hasActivity && smoothStrength < 0.002 && smoothProximity < 0.002) {
       idleTimer += dt;
       if (idleTimer >= 0.85) {
-        sleepContinuousLayers();
+        sleepContinuousLayers(false);
         return;
       }
     } else {
       idleTimer = 0;
     }
 
-    const swirlSpeed = 0.85 + smoothStrength * 0.95 + smoothCore * 0.55 + smoothHeight * 0.35;
+    const swirlSpeed = 0.75 + smoothStrength * 0.80 + smoothCore * 0.45 + smoothHeight * 0.30;
     swirlPhase = (swirlPhase + dt * swirlSpeed * Math.PI * 2) % (Math.PI * 2);
     const orbitA = Math.sin(swirlPhase);
     const orbitB = Math.cos(swirlPhase);
@@ -707,60 +770,60 @@ export function createThermalAudioEngine() {
         ctx,
         195 + smoothHeight * 195 + smoothCore * 75 + climbFactor * 70
       );
-      const bedTargetGain = (smoothStrength * 0.28 + proxOnly * 0.055) * playMul;
+      const bedTargetGain = (smoothStrength * 0.26 + proxOnly * 0.05) * playMul;
       bedFilter.frequency.setTargetAtTime(bedTargetFreq, now, 0.09);
-      bedGain.gain.setTargetAtTime(Math.max(0.0001, bedTargetGain), now, 0.08);
+      bedGain.gain.setTargetAtTime(bedTargetGain < 0.0004 ? 0.0 : bedTargetGain, now, 0.08);
       setPanTarget(bedPan, smoothPan * (1.0 - insideBlend * 0.75) * 0.65, now, 0.08);
 
       // Layer 2: Swirling Vortex Ribbons
       const vFreqA = safeFilterFreq(
         ctx,
-        clamp(310 + smoothHeight * 390 + climbFactor * 110 + orbitA * (55 + smoothStrength * 95), 220, 1150)
+        clamp(310 + smoothHeight * 390 + climbFactor * 110 + orbitA * (45 + smoothStrength * 80), 220, 1150)
       );
       const vFreqB = safeFilterFreq(
         ctx,
-        clamp(510 + smoothHeight * 560 + climbFactor * 140 + orbitB * (75 + smoothStrength * 125), 340, 1550)
+        clamp(510 + smoothHeight * 560 + climbFactor * 140 + orbitB * (65 + smoothStrength * 105), 340, 1550)
       );
-      const vGainA = (smoothStrength * (0.18 + smoothCore * 0.065) + proxOnly * 0.062) * playMul;
-      const vGainB = (smoothStrength * (0.125 + smoothHeight * 0.055) + proxOnly * 0.042) * playMul;
-      const panA = clamp(smoothPan * 0.8 * (1.0 - insideBlend) + orbitA * 0.76 * insideBlend, -0.85, 0.85);
-      const panB = clamp(smoothPan * 0.62 * (1.0 - insideBlend) - orbitB * 0.76 * insideBlend, -0.85, 0.85);
+      const vGainA = (smoothStrength * (0.16 + smoothCore * 0.055) + proxOnly * 0.055) * playMul;
+      const vGainB = (smoothStrength * (0.115 + smoothHeight * 0.050) + proxOnly * 0.038) * playMul;
+      const panA = clamp(smoothPan * 0.8 * (1.0 - insideBlend) + orbitA * 0.74 * insideBlend, -0.85, 0.85);
+      const panB = clamp(smoothPan * 0.62 * (1.0 - insideBlend) - orbitB * 0.74 * insideBlend, -0.85, 0.85);
 
       vortexAFilter.frequency.setTargetAtTime(vFreqA, now, 0.07);
-      vortexAFilter.Q.setTargetAtTime(1.6 + smoothCore * 0.7, now, 0.12);
-      vortexAGain.gain.setTargetAtTime(Math.max(0.0001, vGainA), now, 0.07);
+      vortexAFilter.Q.setTargetAtTime(1.5 + smoothCore * 0.6, now, 0.12);
+      vortexAGain.gain.setTargetAtTime(vGainA < 0.0004 ? 0.0 : vGainA, now, 0.07);
       setPanTarget(vortexAPan, panA, now, 0.05);
 
       vortexBFilter.frequency.setTargetAtTime(vFreqB, now, 0.07);
-      vortexBFilter.Q.setTargetAtTime(1.8 + smoothHeight * 0.7, now, 0.12);
-      vortexBGain.gain.setTargetAtTime(Math.max(0.0001, vGainB), now, 0.07);
+      vortexBFilter.Q.setTargetAtTime(1.7 + smoothHeight * 0.6, now, 0.12);
+      vortexBGain.gain.setTargetAtTime(vGainB < 0.0004 ? 0.0 : vGainB, now, 0.07);
       setPanTarget(vortexBPan, panB, now, 0.05);
 
       // Layer 3: Paper-Wing Lift Flutter
       const rimTurbulence = smoothStrength * (1.0 - smoothCore * 0.45);
       const flutterAmt =
-        smoothStrength * (0.042 + climbFactor * 0.036 + rimTurbulence * 0.024) * playMul;
+        smoothStrength * (0.040 + climbFactor * 0.034 + rimTurbulence * 0.022) * playMul;
       flutterFilter.frequency.setTargetAtTime(
         safeFilterFreq(ctx, 1550 + smoothHeight * 620 + climbFactor * 280),
         now,
         0.09
       );
       flutterLfo.frequency.setTargetAtTime(7.8 + climbFactor * 4.2 + rimTurbulence * 2.4, now, 0.1);
-      flutterLfoDepth.gain.setTargetAtTime(0.18 + rimTurbulence * 0.18, now, 0.1);
-      flutterGain.gain.setTargetAtTime(Math.max(0.0001, flutterAmt), now, 0.08);
+      flutterLfoDepth.gain.setTargetAtTime(0.16 + rimTurbulence * 0.16, now, 0.1);
+      flutterGain.gain.setTargetAtTime(flutterAmt < 0.0004 ? 0.0 : flutterAmt, now, 0.08);
 
-      // Layer 4: Warm Harmonic Halo
+      // Layer 4: Warm Harmonic Halo (steady buoyant glow without heavy sine pumping)
       const pool = fetchChordPool();
       const rootFreq = pool[0] > 420 ? pool[0] * 0.5 : pool[0];
       const fifthFreq = pool[2] > 620 ? pool[2] * 0.5 : pool[2];
-      const breathPulse = 0.72 + 0.28 * Math.sin(swirlPhase * 0.5);
+      const breathPulse = 0.90 + 0.10 * Math.sin(swirlPhase * 0.35);
       const aeolianAmt =
-        (smoothStrength * (0.020 + smoothCore * 0.020) + proxOnly * 0.005) * breathPulse * playMul;
+        (smoothStrength * (0.018 + smoothCore * 0.018) + proxOnly * 0.0045) * breathPulse * playMul;
 
       aeolianOsc1.frequency.setTargetAtTime(rootFreq, now, 0.35);
       aeolianOsc2.frequency.setTargetAtTime(fifthFreq, now, 0.35);
       aeolianFilter.frequency.setTargetAtTime(safeFilterFreq(ctx, 640 + smoothHeight * 380), now, 0.18);
-      aeolianGain.gain.setTargetAtTime(Math.max(0.0001, aeolianAmt), now, 0.16);
+      aeolianGain.gain.setTargetAtTime(aeolianAmt < 0.0004 ? 0.0 : aeolianAmt, now, 0.16);
       setPanTarget(
         aeolianPan,
         clamp(smoothPan * 0.55 * (1.0 - insideBlend) + orbitB * 0.36 * insideBlend, -0.7, 0.7),
@@ -780,22 +843,23 @@ export function createThermalAudioEngine() {
         pool.length - 1
       );
       const octLift = smoothHeight > 0.7 && Math.random() > 0.5 ? 2.0 : 1.0;
-      const amp = (0.036 + smoothCore * 0.026 + smoothHeight * 0.018) * smoothStrength;
-      triggerAirChime(pool[noteIdx] * octLift, amp, 0.88 + smoothHeight * 0.32, 0, orbitA * 0.72, now);
+      const amp = (0.034 + smoothCore * 0.024 + smoothHeight * 0.016) * smoothStrength;
+      triggerAirChime(pool[noteIdx] * octLift, amp, 0.88 + smoothHeight * 0.32, 0, orbitA * 0.72, overrideNow !== null ? now : null);
     } else if (isPlaying && proxOnly > 0.32 && proxWhisperCooldown <= 0) {
       proxWhisperCooldown = 0.92 + Math.random() * 0.42;
       const noteIdx = Math.floor(Math.random() * Math.min(4, pool.length));
-      triggerAirChime(pool[noteIdx], 0.032 * proxOnly, 0.78, 0, smoothPan * 0.82, now);
+      triggerAirChime(pool[noteIdx], 0.030 * proxOnly, 0.78, 0, smoothPan * 0.82, overrideNow !== null ? now : null);
     }
   }
 
   function dispose() {
     disposed = true;
+    clearSleepTimer();
     if (bufferWarmTimer !== null) {
       clearTimeout(bufferWarmTimer);
       bufferWarmTimer = null;
     }
-    sleepNow();
+    sleepNow(true);
     try {
       if (masterBus) masterBus.disconnect();
     } catch {}
